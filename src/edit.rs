@@ -8,6 +8,7 @@ use crate::{
 };
 use eframe::egui::{self, emath::Rot2, *};
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{mpsc, Arc},
     thread,
@@ -104,12 +105,78 @@ fn rows(image: &mut ColorImage, work: impl Fn(usize, &mut [Color32]) + Sync) {
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Eye {
+    center: Vec2,
+    radius: f32,
+}
+
+fn redness(c: Color32) -> f32 {
+    if c.r() < 50 { 0.0 } else { (c.r() as f32 - c.g().max(c.b()) as f32).max(0.0) / c.r() as f32 }
+}
+
+fn find_eye(image: &ColorImage, at: Vec2, reach: f32) -> Option<Eye> {
+    let [w, h] = image.size.map(|v| v as i32);
+    let red = |x: i32, y: i32| if x < 0 || y < 0 || x >= w || y >= h { 0.0 } else { redness(image[(x as usize, y as usize)]) };
+    let (cx, cy, far) = (at.x.floor() as i32, at.y.floor() as i32, reach.ceil() as i32);
+    let near = (-far..=far).flat_map(|dy| (-far..=far).map(move |dx| (dx, dy)));
+    let score = |(dx, dy): (i32, i32)| red(cx + dx, cy + dy) - 0.2 * vec2(dx as f32, dy as f32).length() / reach.max(1.0);
+    let best = near.max_by(|a, b| score(*a).total_cmp(&score(*b)))?;
+    let seed = (cx + best.0, cy + best.1);
+    let peak = red(seed.0, seed.1);
+    if peak < 0.42 {
+        return None;
+    }
+    let limit = (w.min(h) as f32 * 0.06).max(6.0);
+    [0.55, 0.7, 0.85].into_iter().find_map(|share| {
+        let level = (peak * share).max(0.35);
+        let (mut seen, mut queue) = (HashSet::from([seed]), vec![seed]);
+        let (mut min, mut max) = (seed, seed);
+        while let Some((x, y)) = queue.pop() {
+            (min, max) = ((min.0.min(x), min.1.min(y)), (max.0.max(x), max.1.max(y)));
+            if (max.0 - min.0).max(max.1 - min.1) as f32 > limit * 2.0 {
+                return None;
+            }
+            for next in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+                if red(next.0, next.1) >= level && seen.insert(next) {
+                    queue.push(next);
+                }
+            }
+        }
+        let side = vec2((max.0 - min.0 + 1) as f32, (max.1 - min.1 + 1) as f32);
+        let round = side.min_elem() / side.max_elem() >= 0.5 && seen.len() as f32 >= side.x * side.y * 0.35;
+        (round && seen.len() >= 3).then(|| Eye { center: vec2(min.0 as f32, min.1 as f32) + side / 2.0, radius: side.max_elem() / 2.0 })
+    })
+}
+
+fn fix_eyes(image: &mut ColorImage, eyes: &[Eye], size: Vec2) {
+    let [w, h] = image.size;
+    let k = w as f32 / size.x;
+    let smooth = |v: f32| { let v = v.clamp(0.0, 1.0); v * v * (3.0 - 2.0 * v) };
+    for eye in eyes {
+        let (center, radius) = ((eye.center + size / 2.0) * k, eye.radius * k + 0.5);
+        let reach = radius * 1.4;
+        let span = |c: f32, side: usize| ((c - reach).floor().max(0.0) as usize).min(side)..((c + reach).ceil().max(0.0) as usize).min(side);
+        for y in span(center.y, h) {
+            for x in span(center.x, w) {
+                let far = (vec2(x as f32 + 0.5, y as f32 + 0.5) - center).length() / radius;
+                let p = &mut image[(x, y)];
+                let gate = lerp(0.08..=0.3, ((far - 1.1) / 0.3).clamp(0.0, 1.0));
+                let part = smooth((1.4 - far) / 0.4) * smooth((redness(*p) - gate) / 0.12);
+                let calm = (p.g() as f32 + p.b() as f32) / 2.0;
+                p[0] = lerp(p.r() as f32..=calm, part).round() as u8;
+            }
+        }
+    }
+}
+
 const SHAPES: [(&str, Option<f32>); 6] =
     [("Свободно", None), ("Как снимок", Some(0.0)), ("1:1", Some(1.0)), ("4:3", Some(4.0 / 3.0)), ("3:2", Some(1.5)), ("16:9", Some(16.0 / 9.0))];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Change {
     tone: Tone,
+    eyes: Vec<Eye>,
     angle: f32,
     crop: Rect,
     shape: usize,
@@ -118,7 +185,7 @@ struct Change {
 
 impl Change {
     fn new(size: Vec2) -> Self {
-        Self { tone: Tone::default(), angle: 0.0, crop: Rect::from_center_size(Pos2::ZERO, size), shape: 0, flipped: false }
+        Self { tone: Tone::default(), eyes: vec![], angle: 0.0, crop: Rect::from_center_size(Pos2::ZERO, size), shape: 0, flipped: false }
     }
 
     fn ratio(&self, size: Vec2) -> Option<f32> {
@@ -146,9 +213,10 @@ impl Change {
     }
 
     fn render(&self, mut photo: ColorImage) -> ColorImage {
-        self.tone.apply(&mut photo);
         let [w, h] = photo.size;
         let size = vec2(w as f32, h as f32);
+        fix_eyes(&mut photo, &self.eyes, size);
+        self.tone.apply(&mut photo);
         let frame = self.frame(size);
         let [ow, oh] = self.output(size);
         if self.angle == 0.0 {
@@ -246,6 +314,7 @@ fn pull(start: Rect, (gx, gy): Grip, by: Vec2, ratio: Option<f32>, size: Vec2, a
 }
 
 type Opened = (ColorImage, Vec2);
+type Paint = (Tone, Vec<Eye>);
 
 pub struct Edit {
     path: PathBuf,
@@ -255,14 +324,18 @@ pub struct Edit {
     size: Vec2,
     plain: Option<TextureHandle>,
     toned: Option<TextureHandle>,
-    shown: Tone,
-    job: Option<(Tone, mpsc::Receiver<ColorImage>)>,
+    shown: Paint,
+    job: Option<(Paint, mpsc::Receiver<ColorImage>)>,
     now: Change,
     undo: Vec<Change>,
     redo: Vec<Change>,
     held: bool,
     grip: Option<(Grip, Rect, Pos2)>,
     toning: bool,
+    eyeing: bool,
+    missed: bool,
+    zoom: f32,
+    pan: Vec2,
     before: bool,
     asking: bool,
     leaving: bool,
@@ -285,13 +358,13 @@ impl Edit {
         });
         let now = Change::new(Vec2::splat(1.0));
         Self {
-            path, turns, loading, base: None, size: Vec2::splat(1.0), plain: None, toned: None, shown: Tone::default(), job: None, now,
-            undo: vec![], redo: vec![], held: false, grip: None, toning: false, before: false, asking: false, leaving: false, quit: false, saving: None,
+            path, turns, loading, base: None, size: Vec2::splat(1.0), plain: None, toned: None, shown: Paint::default(), job: None, now,
+            undo: vec![], redo: vec![], held: false, grip: None, toning: false, eyeing: false, missed: false, zoom: 1.0, pan: Vec2::ZERO, before: false, asking: false, leaving: false, quit: false, saving: None,
         }
     }
 
     fn unsaved(&self) -> bool {
-        self.base.is_some() && (self.now.tone != Tone::default() || self.now.angle != 0.0 || self.now.frame(self.size) != Rect::from_center_size(Pos2::ZERO, self.size))
+        self.base.is_some() && (self.now.tone != Tone::default() || !self.now.eyes.is_empty() || self.now.angle != 0.0 || self.now.frame(self.size) != Rect::from_center_size(Pos2::ZERO, self.size))
     }
 
     fn set(&mut self, next: Change) {
@@ -299,7 +372,7 @@ impl Edit {
             return;
         }
         if !self.held {
-            self.undo.push(self.now);
+            self.undo.push(self.now.clone());
             self.redo.clear();
         }
         (self.held, self.now) = (true, next);
@@ -314,14 +387,14 @@ impl Edit {
 
     fn refresh(&mut self, ctx: &Context, screen: &crate::Screen) {
         let put = |image| ctx.load_texture("edit", image, TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear)));
-        if let Some((tone, rx)) = &self.job {
+        if let Some((paint, rx)) = &self.job {
             match rx.try_recv() {
                 Ok(image) => {
                     let texture = put(image);
-                    if *tone == Tone::default() {
+                    if *paint == Paint::default() {
                         self.plain = Some(texture.clone());
                     }
-                    (self.toned, self.shown) = (Some(texture), *tone);
+                    (self.toned, self.shown) = (Some(texture), paint.clone());
                     self.job = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
@@ -329,16 +402,18 @@ impl Edit {
             }
         }
         let Some(base) = &self.base else { return };
-        let tone = if self.plain.is_none() { Tone::default() } else { self.now.tone };
-        if self.plain.is_some() && tone == self.shown {
+        let paint = if self.plain.is_none() { Paint::default() } else { (self.now.tone, self.now.eyes.clone()) };
+        if self.plain.is_some() && paint == self.shown {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        self.job = Some((tone, rx));
+        self.job = Some((paint.clone(), rx));
+        let size = self.size;
         let (base, screen, ctx) = (base.clone(), screen.clone(), ctx.clone());
         thread::spawn(move || {
             let mut image = (*base).clone();
-            tone.apply(&mut image);
+            fix_eyes(&mut image, &paint.1, size);
+            paint.0.apply(&mut image);
             let _ = tx.send(image::for_screen(image, screen.as_deref().map(|s| &s[..])));
             ctx.request_repaint();
         });
@@ -351,7 +426,7 @@ impl Edit {
         }
         let (tx, rx) = mpsc::channel();
         self.saving = Some(rx);
-        let (path, turns, size, change, ctx) = (self.path.clone(), self.turns, self.size, self.now, ctx.clone());
+        let (path, turns, size, change, ctx) = (self.path.clone(), self.turns, self.size, self.now.clone(), ctx.clone());
         thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let copy = save_copy(&path, turns, size, &change)?;
@@ -419,6 +494,9 @@ impl App {
             leave |= self.edit_bar(ctx, &mut edit);
             edit_panel(ctx, &mut edit);
             let area = edit_area(ctx, &mut edit);
+            if std::mem::take(&mut edit.missed) {
+                self.say(Err(tr("Красного зрачка здесь не видно. Приблизьте колесом и щёлкните точнее").into()));
+            }
             self.toast(ctx, area, false);
             leave |= self.edit_question(ctx, &mut edit);
             self.images.submit();
@@ -522,6 +600,8 @@ fn edit_keys(ctx: &Context, edit: &mut Edit) -> bool {
         (edit.asking, edit.leaving) = (edit.unsaved(), false);
     } else if command && (pressed(Key::Z) || pressed(Key::Y)) {
         edit.step(pressed(Key::Z) && !shift);
+    } else if pressed(Key::Escape) && edit.eyeing {
+        edit.eyeing = false;
     } else if pressed(Key::Escape) {
         return leave_edit(edit);
     }
@@ -556,7 +636,7 @@ fn edit_panel(ctx: &Context, edit: &mut Edit) {
         if edit.asking || edit.saving.is_some() || edit.base.is_none() {
             ui.disable();
         }
-        let mut next = edit.now;
+        let mut next = edit.now.clone();
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             let half = vec2((ui.available_width() - 4.0) / 2.0, look::ROW);
@@ -565,7 +645,7 @@ fn edit_panel(ctx: &Context, edit: &mut Edit) {
                     let on = edit.toning == toning;
                     let text = RichText::new(name).color(if on { look::ink() } else { look::secondary() });
                     if ui.add_sized(half, Button::selectable(on, text).fill(if on { look::raised() } else { Color32::TRANSPARENT })).clicked() {
-                        edit.toning = toning;
+                        (edit.toning, edit.eyeing) = (toning, false);
                     }
                 }
             });
@@ -576,6 +656,15 @@ fn edit_panel(ctx: &Context, edit: &mut Edit) {
                     if let Some(base) = &edit.base {
                         next.tone = Tone { warmth: next.tone.warmth, tint: next.tone.tint, ..Tone::auto(base) };
                     }
+                }
+                let text = RichText::new(tr("Красные глаза")).color(look::ink());
+                let button = Button::selectable(edit.eyeing, text).fill(if edit.eyeing { look::accent().gamma_multiply(0.3) } else { look::raised() });
+                if ui.add_sized(vec2(ui.available_width(), look::ROW), button).clicked() {
+                    edit.eyeing = !edit.eyeing;
+                }
+                if edit.eyeing {
+                    let hint = tr("Щёлкните по красному зрачку, второй щелчок вернёт как было. Колесо приближает");
+                    ui.add(Label::new(RichText::new(hint).small().color(look::secondary())).wrap());
                 }
                 ui.add_space(12.0);
                 let tone = &mut next.tone;
@@ -616,6 +705,19 @@ fn edit_panel(ctx: &Context, edit: &mut Edit) {
     });
 }
 
+fn magnify(ui: &Ui, edit: &mut Edit, response: &Response, area: Rect, base: Rect) -> Rect {
+    let old = edit.zoom;
+    if let Some(mouse) = response.hover_pos() {
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y / 300.0 + i.zoom_delta().ln());
+        edit.zoom = (old * wheel.exp()).clamp(1.0, 16.0);
+        edit.pan = (mouse - base.center()) * (1.0 - edit.zoom / old) + edit.pan * (edit.zoom / old);
+    }
+    let size = base.size() * edit.zoom;
+    let slack = ((size - area.size()) / 2.0).max(Vec2::ZERO);
+    edit.pan = (edit.pan + response.drag_delta()).clamp(-slack, slack);
+    Rect::from_center_size(base.center() + edit.pan, size)
+}
+
 fn edit_area(ctx: &Context, edit: &mut Edit) -> Rect {
     CentralPanel::default().frame(egui::Frame::NONE.fill(crate::SHADE)).show(ctx, |ui| {
         let Some(texture) = edit.toned.clone() else {
@@ -631,6 +733,10 @@ fn edit_area(ctx: &Context, edit: &mut Edit) -> Rect {
         let frame = edit.now.frame(edit.size);
         let (bounds, middle) = if edit.toning { (frame.size(), frame.center()) } else { (bounds, Pos2::ZERO) };
         let place = crate::fit(bounds, area.shrink(24.0), 1.0 / ui.ctx().pixels_per_point());
+        let place = if edit.eyeing { magnify(ui, edit, &response, area, place) } else { place };
+        if !edit.eyeing {
+            (edit.zoom, edit.pan) = (1.0, Vec2::ZERO);
+        }
         let k = place.width() / bounds.x;
         let on_screen = |p: Pos2| place.center() + (p - middle) * k;
         let shown = Rect::from_min_max(on_screen(frame.min), on_screen(frame.max));
@@ -648,7 +754,7 @@ fn edit_area(ctx: &Context, edit: &mut Edit) -> Rect {
         if let (Some((grip, start, from)), Some(mouse)) = (edit.grip, response.interact_pointer_pos()) {
             let crop = pull(start, grip, (mouse - from) / k, edit.now.ratio(edit.size), edit.size, edit.now.angle);
             if crop != start || edit.held {
-                edit.set(Change { crop, ..edit.now });
+                edit.set(Change { crop, ..edit.now.clone() });
             }
         }
         if !response.dragged() {
@@ -676,6 +782,29 @@ fn edit_area(ctx: &Context, edit: &mut Edit) -> Rect {
         }
         let painter = ui.painter().with_clip_rect(if edit.toning { shown.intersect(area) } else { area });
         painter.add(mesh);
+        if edit.eyeing && ready && !before {
+            let spot = |p: Pos2| turn.inverse() * (middle + (p - place.center()) / k).to_vec2();
+            let slack = 6.0 / k;
+            let hit = response.hover_pos().and_then(|p| edit.now.eyes.iter().position(|e| (e.center - spot(p)).length() <= e.radius + slack));
+            if let Some(eye) = hit.map(|i| edit.now.eyes[i]) {
+                painter.circle_stroke(on_screen((turn * eye.center).to_pos2()), eye.radius * k + 5.0, Stroke::new(1.5_f32, Color32::WHITE));
+            }
+            if response.hover_pos().is_some_and(|p| shown.contains(p)) {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            }
+            if let (true, Some(mouse), Some(base)) = (response.clicked(), response.interact_pointer_pos().filter(|p| shown.contains(*p)), &edit.base) {
+                let scale = base.size[0] as f32 / edit.size.x;
+                let mut next = edit.now.clone();
+                if let Some(i) = hit {
+                    next.eyes.remove(i);
+                } else if let Some(eye) = find_eye(base, (spot(mouse) + half) * scale, (14.0 / k * scale).max(1.0)) {
+                    next.eyes.push(Eye { center: eye.center / scale - half, radius: eye.radius / scale });
+                } else {
+                    edit.missed = true;
+                }
+                edit.set(next);
+            }
+        }
         if before || edit.toning {
             return;
         }
@@ -748,6 +877,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn face(k: f32) -> ColorImage {
+        let [w, h] = [600.0 * k, 400.0 * k].map(|v| v as usize);
+        let paint = |x: f32, y: f32| {
+            let near = |cx: f32, cy: f32, rx: f32, ry: f32| (((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2)).sqrt();
+            let mix = |a: [f32; 3], b: [f32; 3], t: f32| std::array::from_fn(|i| lerp(a[i]..=b[i], t.clamp(0.0, 1.0)));
+            let mut c: [f32; 3] = [214.0, 160.0, 135.0];
+            for cx in [200.0, 320.0] {
+                c = mix(c, [240.0, 238.0, 235.0], (1.0 - near(cx, 150.0, 30.0, 16.0)) * 12.0);
+                c = mix(c, [90.0, 110.0, 120.0], (1.0 - near(cx, 150.0, 14.0, 14.0)) * 10.0);
+                c = mix(c, [205.0, 48.0, 58.0], (1.0 - near(cx, 150.0, 9.0, 9.0)) * 8.0);
+                c = mix(c, [255.0, 250.0, 250.0], (1.0 - near(cx + 2.0, 147.0, 2.5, 2.5)) * 3.0);
+            }
+            c = mix(c, [185.0, 70.0, 78.0], (1.0 - near(260.0, 240.0, 45.0, 11.0)) * 12.0);
+            if y > 320.0 { [190.0, 25.0, 30.0] } else { c }
+        };
+        ColorImage::new([w, h], (0..w * h).map(|i| {
+            let [r, g, b] = paint(((i % w) as f32 + 0.5) / k, ((i / w) as f32 + 0.5) / k).map(|v| v.round() as u8);
+            Color32::from_rgb(r, g, b)
+        }).collect())
+    }
+
+    #[test]
+    fn red_eyes() {
+        for k in [0.4, 1.0, 3.0] {
+            let photo = face(k);
+            let find = |x: f32, y: f32| find_eye(&photo, vec2(x, y) * k, 12.0 * k);
+            for (x, y) in [(200.0, 150.0), (208.0, 156.0), (312.0, 145.0)] {
+                let eye = find(x, y).unwrap_or_else(|| panic!("{k}: {x} {y}"));
+                let want = vec2(if x < 260.0 { 200.0 } else { 320.0 }, 150.0);
+                assert!((eye.center / k - want).length() < 2.0 && (7.0..12.0).contains(&(eye.radius / k)), "{k}: {eye:?}");
+            }
+            for (x, y) in [(260.0, 240.0), (300.0, 360.0), (100.0, 80.0), (590.0, 5.0)] {
+                assert!(find(x, y).is_none(), "{k}: {x} {y}");
+            }
+        }
+        let (small, large) = (face(1.0), face(3.0));
+        let eye = find_eye(&small, vec2(200.0, 150.0), 12.0).unwrap();
+        let eye = Eye { center: (eye.center - SIZE / 2.0) * 3.0, radius: eye.radius * 3.0 };
+        let change = Change { eyes: vec![eye], ..Change::new(SIZE * 3.0) };
+        let fixed = change.render(large.clone());
+        for (i, (a, b)) in std::iter::zip(&large.pixels, &fixed.pixels).enumerate() {
+            let far = (vec2((i % 1800) as f32, (i / 1800) as f32) / 3.0 - vec2(200.0, 150.0)).length();
+            assert!(if far > 13.0 { a == b } else { far > 10.0 || redness(*b) < 0.2 }, "{far}: {a:?} {b:?}");
+            assert!(a.g() == b.g() && a.b() == b.b() && b.r() <= a.r());
+        }
+        assert!(fixed[(585, 465)].r() < 70 && large[(585, 465)].r() > 190);
+        let mut preview = small.clone();
+        fix_eyes(&mut preview, &change.eyes, SIZE * 3.0);
+        assert!(preview[(195, 155)].r() < 70 && preview[(320, 155)] == small[(320, 155)]);
     }
 
     #[test]

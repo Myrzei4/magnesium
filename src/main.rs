@@ -2830,6 +2830,40 @@ mod tests {
     }
 
     #[test]
+    fn red_eye_click_and_undo() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("eyes", &["1.png"], &ctx);
+        let path = dir.join("1.png");
+        let mut photo = ColorImage::filled([300, 200], Color32::from_rgb(214, 160, 135));
+        for (x, y) in (140..=160).flat_map(|x| (90..=110).map(move |y| (x, y))).filter(|(x, y)| (*x as i32 - 150).pow(2) + (*y as i32 - 100).pow(2) <= 64) {
+            photo[(x, y)] = Color32::from_rgb(205, 48, 58);
+        }
+        overwrite(&path, &image::encode(&photo, false, &path).unwrap());
+        app.images.cache.clear();
+        step(&mut app, &ctx, 1.0, key(Key::E, Modifiers::NONE));
+        while !labels(&mut app, &ctx, 1.5).iter().any(|l| l == "Рамка обрезки") {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        press(&mut app, &ctx, 2.0, "Свет и цвет");
+        press(&mut app, &ctx, 3.0, "Красные глаза");
+        let center = pos2((1200.0 - 280.0) / 2.0, 48.0 + (800.0 - 48.0) / 2.0);
+        click(&mut app, &ctx, 4.0, center + vec2(60.0, 0.0));
+        step(&mut app, &ctx, 4.2, vec![]);
+        assert!(app.error.as_deref().is_some_and(|e| e.starts_with("Красного зрачка здесь не видно")));
+        click(&mut app, &ctx, 5.0, center + vec2(3.0, 2.0));
+        step(&mut app, &ctx, 5.2, key(Key::S, Modifiers::COMMAND));
+        press(&mut app, &ctx, 6.0, "Отдельной копией");
+        while app.edit.is_some() {
+            step(&mut app, &ctx, 7.0, vec![]);
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let saved = image::full(&app.selected_path().unwrap(), 0, None).unwrap();
+        assert_eq!((saved[(150, 100)], saved[(20, 20)]), (Color32::from_rgb(53, 48, 58), photo[(20, 20)]));
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
     fn draws_and_saves_copy() {
         let ctx = Context::default();
         let (dir, mut app) = library("draw", &["1.png"], &ctx);
