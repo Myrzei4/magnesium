@@ -97,6 +97,7 @@ pub mod icon {
     pub const PRINT: &str = "\u{E749}";
     pub const SMALLER: &str = "\u{E73F}";
     pub const COMPARE: &str = "\u{E89A}";
+    pub const CUT: &str = "\u{E8C6}";
     pub const TWINS: &str = "\u{F5ED}";
 }
 

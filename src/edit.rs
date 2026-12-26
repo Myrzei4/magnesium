@@ -94,7 +94,7 @@ impl Tone {
     }
 }
 
-fn rows(image: &mut ColorImage, work: impl Fn(usize, &mut [Color32]) + Sync) {
+pub fn rows(image: &mut ColorImage, work: impl Fn(usize, &mut [Color32]) + Sync) {
     let [w, h] = image.size;
     let part = h.div_ceil(thread::available_parallelism().map_or(1, |n| n.get())).max(1);
     thread::scope(|s| {
@@ -705,17 +705,17 @@ fn edit_panel(ctx: &Context, edit: &mut Edit) {
     });
 }
 
-fn magnify(ui: &Ui, edit: &mut Edit, response: &Response, area: Rect, base: Rect) -> Rect {
-    let old = edit.zoom;
+pub fn magnify(ui: &Ui, (zoom, pan): (&mut f32, &mut Vec2), response: &Response, area: Rect, base: Rect, drag: Vec2) -> Rect {
+    let old = *zoom;
     if let Some(mouse) = response.hover_pos() {
         let wheel = ui.input(|i| i.smooth_scroll_delta.y / 300.0 + i.zoom_delta().ln());
-        edit.zoom = (old * wheel.exp()).clamp(1.0, 16.0);
-        edit.pan = (mouse - base.center()) * (1.0 - edit.zoom / old) + edit.pan * (edit.zoom / old);
+        *zoom = (old * wheel.exp()).clamp(1.0, 16.0);
+        *pan = (mouse - base.center()) * (1.0 - *zoom / old) + *pan * (*zoom / old);
     }
-    let size = base.size() * edit.zoom;
+    let size = base.size() * *zoom;
     let slack = ((size - area.size()) / 2.0).max(Vec2::ZERO);
-    edit.pan = (edit.pan + response.drag_delta()).clamp(-slack, slack);
-    Rect::from_center_size(base.center() + edit.pan, size)
+    *pan = (*pan + drag).clamp(-slack, slack);
+    Rect::from_center_size(base.center() + *pan, size)
 }
 
 fn edit_area(ctx: &Context, edit: &mut Edit) -> Rect {
@@ -733,7 +733,7 @@ fn edit_area(ctx: &Context, edit: &mut Edit) -> Rect {
         let frame = edit.now.frame(edit.size);
         let (bounds, middle) = if edit.toning { (frame.size(), frame.center()) } else { (bounds, Pos2::ZERO) };
         let place = crate::fit(bounds, area.shrink(24.0), 1.0 / ui.ctx().pixels_per_point());
-        let place = if edit.eyeing { magnify(ui, edit, &response, area, place) } else { place };
+        let place = if edit.eyeing { magnify(ui, (&mut edit.zoom, &mut edit.pan), &response, area, place, response.drag_delta()) } else { place };
         if !edit.eyeing {
             (edit.zoom, edit.pan) = (1.0, Vec2::ZERO);
         }

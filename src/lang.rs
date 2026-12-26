@@ -330,6 +330,22 @@ const WORDS: &[[&str; LANGS.len()]] = &[
     ["Красные глаза", "Red eyes", "Червоні очі", "Чырвоныя вочы", "Czerwone oczy"],
     ["Щёлкните по красному зрачку, второй щелчок вернёт как было. Колесо приближает", "Click a red pupil, a second click brings it back. The wheel zooms in", "Клацніть по червоній зіниці, друге клацання поверне як було. Коліщатко наближає", "Пстрыкніце па чырвонай зрэнцы, другая пстрычка верне як было. Колца набліжае", "Kliknij czerwoną źrenicę, drugie kliknięcie przywróci poprzedni wygląd. Kółko przybliża"],
     ["Красного зрачка здесь не видно. Приблизьте колесом и щёлкните точнее", "No red pupil found here. Zoom in with the wheel and click more precisely", "Червоної зіниці тут не видно. Наблизьте коліщатком і клацніть точніше", "Чырвонай зрэнкі тут не відаць. Наблізьце колцам і пстрыкніце дакладней", "Nie widać tu czerwonej źrenicy. Przybliż kółkiem i kliknij dokładniej"],
+    ["Убрать фон", "Remove background", "Прибрати фон", "Прыбраць фон", "Usuń tło"],
+    ["без фона", "no background", "без фону", "без фону", "bez tła"],
+    ["Новый файл PNG с прозрачным фоном, оригинал не изменится", "A new PNG file with a transparent background, the original stays as it is", "Новий файл PNG з прозорим фоном, оригінал не зміниться", "Новы файл PNG з празрыстым фонам, арыгінал не зменіцца", "Nowy plik PNG z przezroczystym tłem, oryginał się nie zmieni"],
+    ["Результат", "Result", "Результат", "Вынік", "Wynik"],
+    ["Ищу границу…", "Finding the edge…", "Шукаю межу…", "Шукаю мяжу…", "Szukam krawędzi…"],
+    ["Обведите предмет рамкой", "Draw a frame around the subject", "Обведіть предмет рамкою", "Абвядзіце прадмет рамкай", "Obrysuj obiekt ramką"],
+    ["Ничего не нашлось. Закрасьте предмет кистью «Оставить»", "Nothing found. Paint the subject with the Keep brush", "Нічого не знайдено. Зафарбуйте предмет пензлем «Залишити»", "Нічога не знайшлося. Зафарбуйце прадмет пэндзлем «Пакінуць»", "Nic nie znaleziono. Zamaluj obiekt pędzlem „Zostaw”"],
+    ["Новая рамка заменит прежнюю", "A new frame replaces the old one", "Нова рамка замінить попередню", "Новая рамка заменіць ранейшую", "Nowa ramka zastąpi poprzednią"],
+    ["Проведите по тому, что пропало", "Paint over what is missing", "Проведіть по тому, що зникло", "Правядзіце па тым, што знікла", "Zamaluj to, co zniknęło"],
+    ["Проведите по лишнему", "Paint over what should go", "Проведіть по зайвому", "Правядзіце па лішнім", "Zamaluj to, co zbędne"],
+    ["Рамка", "Frame", "Рамка", "Рамка", "Ramka"],
+    ["Оставить", "Keep", "Залишити", "Пакінуць", "Zostaw"],
+    ["Убрать", "Remove", "Прибрати", "Прыбраць", "Usuń"],
+    ["Размер кисти", "Brush size", "Розмір пензля", "Памер пэндзля", "Rozmiar pędzla"],
+    ["Фото без фона", "Photo without background", "Фото без фону", "Фота без фону", "Zdjęcie bez tła"],
+    ["Сохранить фото без фона?", "Save the photo without its background?", "Зберегти фото без фону?", "Захаваць фота без фону?", "Zapisać zdjęcie bez tła?"],
     ["Рамка обрезки", "Crop frame", "Рамка обрізання", "Рамка абрэзкі", "Ramka kadrowania"],
     ["Получилось не для всех фото: {} из {}. Остальные с тех пор изменились", "Done for some photos only: {} of {}. The rest have changed since", "Вийшло не для всіх фото: {} із {}. Решта відтоді змінилася", "Атрымалася не для ўсіх фота: {} з {}. Астатнія з таго часу змяніліся", "Udało się nie dla wszystkich zdjęć: {} z {}. Pozostałe od tego czasu się zmieniły"],
     ["Повторять нечего", "Nothing to redo", "Повторювати нічого", "Паўтараць няма чаго", "Nie ma czego ponawiać"],
@@ -429,7 +445,7 @@ mod tests {
         for (file, code) in [
             ("main", include_str!("main.rs")), ("sketch", include_str!("sketch.rs")), ("image", include_str!("image.rs")), ("files", include_str!("files.rs")),
             ("repair", include_str!("repair.rs")), ("library", include_str!("library.rs")), ("edit", include_str!("edit.rs")), ("group", include_str!("group.rs")), ("twins", include_str!("twins.rs")), ("watch", include_str!("watch.rs")), ("shell", include_str!("shell.rs")), ("setup", include_str!("setup.rs")), ("ora", include_str!("ora.rs")), ("look", include_str!("look.rs")),
-            ("timeline", include_str!("timeline.rs")), ("rename", include_str!("rename.rs")), ("share", include_str!("share.rs")), ("compare", include_str!("compare.rs")), ("progressive", include_str!("repair/progressive.rs")),
+            ("timeline", include_str!("timeline.rs")), ("rename", include_str!("rename.rs")), ("cutout", include_str!("cutout.rs")), ("share", include_str!("share.rs")), ("compare", include_str!("compare.rs")), ("progressive", include_str!("repair/progressive.rs")),
         ] {
             let code = code.split("#[cfg(test)]\nmod").next().unwrap().split("#[cfg(test)]\npub mod").next().unwrap();
             for line in code.lines().filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with("[\"")) {

@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod compare;
+mod cutout;
 mod edit;
 mod files;
+mod graph;
 mod group;
 mod image;
 mod lang;
@@ -293,6 +295,7 @@ struct App {
     show: Option<Show>,
     sketch: Option<sketch::Sketch>,
     edit: Option<edit::Edit>,
+    cutout: Option<cutout::Cutout>,
     pen: sketch::Pen,
     shown: Option<Shown>,
     fade: Option<(Shown, f64)>,
@@ -426,6 +429,7 @@ impl App {
             show: None,
             sketch: None,
             edit: None,
+            cutout: None,
             pen: Default::default(),
             shown: None,
             fade: None,
@@ -1791,7 +1795,7 @@ fn fit(size: Vec2, area: Rect, limit: f32) -> Rect {
 
 impl App {
     fn frame(&mut self, ctx: &Context) {
-        let on_photo = self.viewing || self.compare.is_some() || self.sketch.is_some() || self.edit.is_some();
+        let on_photo = self.viewing || self.compare.is_some() || self.sketch.is_some() || self.edit.is_some() || self.cutout.is_some();
         let light = !on_photo && match self.theme { 0 => files::windows_light(), n => n == 2 };
         if self.light != Some(light) {
             self.light = Some(light);
@@ -1826,7 +1830,7 @@ impl App {
         }
         self.refresh_timeline(ctx);
         self.run_twins(ctx);
-        if self.run_show(ctx) || self.run_compare(ctx) || self.run_sketch(ctx) || self.run_edit(ctx) {
+        if self.run_show(ctx) || self.run_compare(ctx) || self.run_sketch(ctx) || self.run_edit(ctx) || self.run_cutout(ctx) {
             return;
         }
 
@@ -1855,7 +1859,7 @@ impl App {
             let bar = frame.inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 });
             TopBottomPanel::top("photo bar").exact_height(48.0).frame(bar).show_separator_line(false).show(ctx, |ui| self.photo_bar(ui, &list));
             let list = self.list();
-            if list.is_empty() || !self.viewing || self.sketch.is_some() || self.edit.is_some() {
+            if list.is_empty() || !self.viewing || self.sketch.is_some() || self.edit.is_some() || self.cutout.is_some() {
                 return ctx.request_repaint();
             }
             self.selected = self.selected.min(list.len() - 1);
@@ -2859,6 +2863,53 @@ mod tests {
         }
         let saved = image::full(&app.selected_path().unwrap(), 0, None).unwrap();
         assert_eq!((saved[(150, 100)], saved[(20, 20)]), (Color32::from_rgb(53, 48, 58), photo[(20, 20)]));
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
+    fn cuts_out_and_saves_png() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("cut", &["1.png"], &ctx);
+        let path = dir.join("1.png");
+        let mut photo = ColorImage::filled([300, 200], Color32::from_rgb(60, 120, 170));
+        for (x, y) in (120..180).flat_map(|x| (70..130).map(move |y| (x, y))) {
+            photo[(x, y)] = Color32::from_rgb(200, 90, 40);
+        }
+        overwrite(&path, &image::encode(&photo, false, &path).unwrap());
+        app.images.cache.clear();
+        step(&mut app, &ctx, 1.0, key(Key::ArrowRight, Modifiers::NONE));
+        app.start_cutout((0, 0), &ctx);
+        while !labels(&mut app, &ctx, 1.5).iter().any(|l| l == "Фото без фона") {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let center = pos2(600.0, 48.0 + 16.0 + (800.0 - 48.0 - 32.0 - 60.0) / 2.0);
+        let button = |pos, pressed| vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }];
+        let (from, to) = (center - vec2(60.0, 60.0), center + vec2(60.0, 60.0));
+        step(&mut app, &ctx, 2.0, vec![Event::PointerMoved(from)]);
+        step(&mut app, &ctx, 2.1, button(from, true));
+        step(&mut app, &ctx, 2.2, vec![Event::PointerMoved(center)]);
+        step(&mut app, &ctx, 2.3, vec![Event::PointerMoved(to)]);
+        step(&mut app, &ctx, 2.4, button(to, false));
+        for _ in 0..1000 {
+            step(&mut app, &ctx, 3.0, vec![]);
+            thread::sleep(std::time::Duration::from_millis(10));
+            if app.cutout.as_ref().unwrap().ready() {
+                break;
+            }
+        }
+        assert!(app.cutout.as_ref().unwrap().ready());
+        press(&mut app, &ctx, 4.0, "Сохранить");
+        while app.cutout.is_some() {
+            step(&mut app, &ctx, 5.0, vec![]);
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!((app.error.as_deref(), app.info.as_deref()), (None, Some("Сохранено: 1 (без фона).png")));
+        let saved = image::full(&app.selected_path().unwrap(), 0, None).unwrap();
+        assert_eq!((saved.size, saved[(150, 100)], saved[(10, 10)].a(), saved[(110, 100)].a()), ([300, 200], photo[(150, 100)], 0, 0));
+        app.start_cutout((0, 0), &ctx);
+        step(&mut app, &ctx, 6.0, key(Key::Escape, Modifiers::NONE));
+        assert!(app.cutout.is_none(), "без рамки выходит сразу");
         drop(app);
         clean_up(&dir);
     }

@@ -1738,7 +1738,7 @@ pub fn choice(ui: &mut Ui, name: &str, hint: &str) -> Response {
     response
 }
 
-fn marquee(painter: &Painter, r: Rect) {
+pub fn marquee(painter: &Painter, r: Rect) {
     painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, Color32::BLACK), StrokeKind::Middle);
     let around = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
     painter.extend(Shape::dashed_line(&around, Stroke::new(1.0_f32, Color32::WHITE), 5.0, 5.0));

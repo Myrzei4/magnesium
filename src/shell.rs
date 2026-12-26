@@ -415,6 +415,9 @@ impl App {
         if group.len() == 2 && item(ui, icon::COMPARE, tr("Сравнить"), "C") {
             self.start_compare(group);
         }
+        if single && item(ui, icon::CUT, tr("Убрать фон"), "") {
+            self.start_cutout(first, &ctx);
+        }
         if item(ui, icon::SMALLER, tr("Уменьшенная копия"), "") {
             self.ask_small(group);
         }
