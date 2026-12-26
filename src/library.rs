@@ -448,7 +448,10 @@ pub fn carry(files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
                 *found.entry(name).or_default() += &format!("{line}\r\n");
             }
         }
-        let taken: std::collections::HashSet<_> = names.values().map(|n| n.to_lowercase()).collect();
+        let mut taken: std::collections::HashSet<_> = names.values().map(|n| n.to_lowercase()).collect();
+        if from == to {
+            taken.extend(names.keys().cloned());
+        }
         let old = read_ini(to)?;
         let (mut new, mut skip) = (String::new(), false);
         for line in old.split_inclusive('\n') {

@@ -454,7 +454,7 @@ impl App {
             let before = ui.add_enabled_ui(edit.unsaved(), |ui| look::icon_button(ui, icon::SHOWN, tr("Как было"), tr("держите кнопку или пробел"))).inner;
             edit.before = before.is_pointer_button_down_on();
             if edit.saving.is_some() {
-                ui.label(RichText::new(tr("Сохраняю…")).color(look::SECONDARY));
+                ui.label(RichText::new(tr("Сохраняю…")).color(look::secondary()));
                 ui.spinner();
             }
         }, |ui| {
@@ -465,7 +465,7 @@ impl App {
             ui.label(RichText::new(crate::file_name(&edit.path)).font(look::strong(14.0)));
             if edit.base.is_some() {
                 let [w, h] = edit.now.output(edit.size);
-                ui.label(RichText::new(format!("{w} × {h}")).color(look::SECONDARY));
+                ui.label(RichText::new(format!("{w} × {h}")).color(look::secondary()));
             }
         });
         leave
@@ -476,7 +476,7 @@ impl App {
             return false;
         }
         let mut leave = false;
-        let frame = egui::Frame::NONE.fill(look::CARD).stroke(Stroke::new(1.0_f32, look::HAIRLINE)).corner_radius(16).inner_margin(24);
+        let frame = egui::Frame::NONE.fill(look::card()).stroke(Stroke::new(1.0_f32, look::hairline())).corner_radius(16).inner_margin(24);
         let modal = Modal::new(Id::new("keep edit")).frame(frame).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.label(RichText::new(tr("Как сохранить фото?")).size(18.0));
@@ -532,9 +532,9 @@ fn slider(ui: &mut Ui, name: &str, value: &mut f32, limit: f32, digits: usize, u
     let row = Layout::left_to_right(Align::Center);
     let title = ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.0), row, |ui| {
         ui.spacing_mut().interact_size.y = 20.0;
-        let title = ui.label(RichText::new(name).color(look::SECONDARY));
+        let title = ui.label(RichText::new(name).color(look::secondary()));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let text = if *value == 0.0 { RichText::new(format!("0{unit}")).color(look::MUTED) } else { RichText::new(format!("{value:+.digits$}{unit}")) };
+            let text = if *value == 0.0 { RichText::new(format!("0{unit}")).color(look::muted()) } else { RichText::new(format!("{value:+.digits$}{unit}")) };
             ui.spacing_mut().button_padding = vec2(4.0, 0.0);
             if ui.add(Button::new(text).frame_when_inactive(false)).on_hover_text(tr("Щёлкните, чтобы вернуть ноль")).clicked() {
                 *value = 0.0;
@@ -551,7 +551,7 @@ fn slider(ui: &mut Ui, name: &str, value: &mut f32, limit: f32, digits: usize, u
 }
 
 fn edit_panel(ctx: &Context, edit: &mut Edit) {
-    let frame = egui::Frame::NONE.fill(look::SIDEBAR).inner_margin(16);
+    let frame = egui::Frame::NONE.fill(look::sidebar()).inner_margin(16);
     SidePanel::right("edit tools").frame(frame).resizable(false).exact_width(280.0).show(ctx, |ui| {
         if edit.asking || edit.saving.is_some() || edit.base.is_none() {
             ui.disable();
@@ -563,8 +563,8 @@ fn edit_panel(ctx: &Context, edit: &mut Edit) {
             ui.horizontal(|ui| {
                 for (toning, name) in [(false, tr("Кадр")), (true, tr("Свет и цвет"))] {
                     let on = edit.toning == toning;
-                    let text = RichText::new(name).color(if on { look::TEXT } else { look::SECONDARY });
-                    if ui.add_sized(half, Button::selectable(on, text).fill(if on { look::RAISED } else { Color32::TRANSPARENT })).clicked() {
+                    let text = RichText::new(name).color(if on { look::ink() } else { look::secondary() });
+                    if ui.add_sized(half, Button::selectable(on, text).fill(if on { look::raised() } else { Color32::TRANSPARENT })).clicked() {
                         edit.toning = toning;
                     }
                 }
@@ -591,7 +591,7 @@ fn edit_panel(ctx: &Context, edit: &mut Edit) {
                     ui.spacing_mut().button_padding = vec2(8.0, 4.0);
                     for (i, (name, ratio)) in SHAPES.into_iter().enumerate() {
                         let on = next.shape == i;
-                        let text = RichText::new(tr(name)).color(if on { look::TEXT } else { look::SECONDARY });
+                        let text = RichText::new(tr(name)).color(if on { look::ink() } else { look::secondary() });
                         let button = ui.add(Button::selectable(on, text).min_size(vec2(0.0, look::ROW)));
                         let button = if ratio.is_some_and(|r| r != 1.0) { button.on_hover_text(tr("Ещё один щелчок ставит рамку на бок")) } else { button };
                         if button.clicked() {
@@ -619,7 +619,7 @@ fn edit_panel(ctx: &Context, edit: &mut Edit) {
 fn edit_area(ctx: &Context, edit: &mut Edit) -> Rect {
     CentralPanel::default().frame(egui::Frame::NONE.fill(crate::SHADE)).show(ctx, |ui| {
         let Some(texture) = edit.toned.clone() else {
-            ui.centered_and_justified(|ui| ui.label(RichText::new(tr("Загрузка…")).color(look::SECONDARY)));
+            ui.centered_and_justified(|ui| ui.label(RichText::new(tr("Загрузка…")).color(look::secondary())));
             return;
         };
         let area = ui.max_rect();

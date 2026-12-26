@@ -68,7 +68,7 @@ impl App {
         ui.add_space(16.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.label(RichText::new(tr("Папки")).small().color(look::MUTED));
+            ui.label(RichText::new(tr("Папки")).small().color(look::muted()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(self.picker.is_none(), |ui| {
                     let hint = tf!("сейчас {}", self.root.display());
@@ -124,6 +124,9 @@ impl App {
         if let Some(job) = &self.transfer {
             return Some(if job.moving { tr("Перемещаю…") } else { tr("Копирую…") }.into());
         }
+        if let Some(job) = &self.packing {
+            return Some(tf!("Готовлю копии: {} из {}", job.done, job.total));
+        }
         if let Some(job) = &self.repair {
             let text = tf!("Проверяю папку: {} из {}, исправлено: {}", job.done, job.total, job.saved.len());
             return Some(if job.whole { text } else { tr("Чиню…").into() });
@@ -145,13 +148,13 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_height(look::ROW);
             ui.add_space(8.0);
-            ui.add(Spinner::new().size(14.0).color(look::SECONDARY));
-            if let Some(job) = self.repair.as_ref().filter(|j| j.whole && self.transfer.is_none()) {
+            ui.add(Spinner::new().size(14.0).color(look::secondary()));
+            if let Some(job) = self.repair.as_ref().filter(|j| j.whole && self.transfer.is_none() && self.packing.is_none()) {
                 if icon_button(ui, icon::CLOSE, tr("Стоп"), "").clicked() {
                     job.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
-            ui.add(Label::new(RichText::new(text).small().color(look::SECONDARY)).truncate());
+            ui.add(Label::new(RichText::new(text).small().color(look::secondary())).truncate());
         });
     }
 
@@ -191,7 +194,7 @@ impl App {
                     ui.add(Label::new(RichText::new(title).font(look::strong(20.0))).truncate());
                 });
                 if !list.is_empty() {
-                    ui.label(RichText::new(count).color(look::MUTED));
+                    ui.label(RichText::new(count).color(look::muted()));
                 }
             });
         });
@@ -208,7 +211,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.set_height(24.0);
                     ui.add_space(8.0);
-                    ui.label(RichText::new(text).small().color(look::MUTED));
+                    ui.label(RichText::new(text).small().color(look::muted()));
                 });
             };
             if !self.on_twins() {
@@ -232,7 +235,7 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                ui.label(RichText::new(tr("Слайд-шоу, на одно фото")).color(look::SECONDARY));
+                ui.label(RichText::new(tr("Слайд-шоу, на одно фото")).color(look::secondary()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().interact_size.y = 24.0;
                     let seconds = DragValue::new(&mut self.interval).range(1.0..=60.0).speed(0.1).fixed_decimals(0).suffix(tr(" с"));
@@ -249,9 +252,9 @@ impl App {
         let search = Id::new("search"); // постоянный номер: иначе с появлением крестика поле потеряет курсор
         let focused = ui.memory(|m| m.has_focus(search));
         let (rect, _) = ui.allocate_exact_size(vec2(width, look::ROW), Sense::hover());
-        let line = if focused { look::SECONDARY } else { Color32::TRANSPARENT };
-        ui.painter().rect(rect, 8.0, look::CARD, Stroke::new(1.0_f32, line), StrokeKind::Inside);
-        ui.painter().text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, icon::SEARCH, look::icons(14.0), look::MUTED);
+        let line = if focused { look::secondary() } else { Color32::TRANSPARENT };
+        ui.painter().rect(rect, 8.0, look::card(), Stroke::new(1.0_f32, line), StrokeKind::Inside);
+        ui.painter().text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, icon::SEARCH, look::icons(14.0), look::muted());
         let layout = Layout::right_to_left(Align::Center);
         let inner = Rect::from_min_max(rect.min + vec2(32.0, 0.0), rect.max);
         let mut ui = ui.new_child(UiBuilder::new().max_rect(inner).layout(layout));
@@ -290,7 +293,7 @@ impl App {
         bottom_pill(ctx, "actions", area, |ui| {
             ui.add_space(8.0);
             let name = if group.len() > 1 { tf!("Выбрано фото: {}", group.len()) } else { group::named(&[self.path(group[0])]) };
-            look::cut(ui, &name, 220.0, look::TEXT);
+            look::cut(ui, &name, 220.0, look::ink());
             ui.add_space(8.0);
             self.actions(ui, group);
             if icon_button(ui, icon::CLOSE, tr("Снять выбор"), "Esc").clicked() {
@@ -314,7 +317,7 @@ impl App {
         let (glyph, name) = if starred { (icon::STARRED, tr("Убрать звёздочку")) } else { (icon::STAR, tr("Отметить звёздочкой")) };
         ui.scope(|ui| {
             if starred {
-                ui.visuals_mut().override_text_color = Some(look::ACCENT);
+                ui.visuals_mut().override_text_color = Some(look::accent());
             }
             if icon_button(ui, glyph, name, tr("пробел")).clicked() {
                 self.toggle_star(group);
@@ -344,7 +347,7 @@ impl App {
             self.details_open = !self.details_open;
         }
         ui.scope(|ui| {
-            ui.visuals_mut().widgets.hovered.fg_stroke.color = look::DANGER;
+            ui.visuals_mut().widgets.hovered.fg_stroke.color = look::danger();
             if icon_button(ui, icon::DELETE, tr("Удалить в корзину"), "Delete").clicked() {
                 self.asking = Some(group.iter().map(|&at| self.path(at)).collect());
             }
@@ -354,6 +357,11 @@ impl App {
     }
 
     pub fn menu(&mut self, ui: &mut Ui, group: &[At], full: bool) {
+        let height = ui.ctx().content_rect().height() - 32.0;
+        ScrollArea::vertical().max_height(height).show(ui, |ui| self.menu_items(ui, group, full));
+    }
+
+    fn menu_items(&mut self, ui: &mut Ui, group: &[At], full: bool) {
         let ctx = ui.ctx().clone();
         let Some(&first) = group.first() else { return };
         let single = group.len() == 1;
@@ -362,7 +370,7 @@ impl App {
         let item = |ui: &mut Ui, glyph, name, hint: &str| row(ui, glyph, name, hint, 0.0, false).clicked().then(|| ui.close()).is_some();
         let line = |ui: &mut Ui| {
             ui.add_space(4.0);
-            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, look::HAIRLINE));
+            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, look::hairline()));
             ui.add_space(5.0);
         };
         if full {
@@ -399,7 +407,20 @@ impl App {
             if (full || single) && item(ui, icon::MOVE_TO, tr("Переместить в папку"), "") {
                 self.ask_where(group, true, &ctx);
             }
+            if item(ui, icon::RENAME, tr("Переименовать"), "F2") {
+                self.start_rename(group, &ctx);
+            }
         });
+        line(ui);
+        if group.len() == 2 && item(ui, icon::COMPARE, tr("Сравнить"), "C") {
+            self.start_compare(group);
+        }
+        if item(ui, icon::SMALLER, tr("Уменьшенная копия"), "") {
+            self.ask_small(group);
+        }
+        if item(ui, icon::PRINT, tr("Печать"), "Ctrl+P") {
+            self.print(group, &ctx);
+        }
         if single {
             if item(ui, icon::REVEAL, tr("Показать в проводнике"), "Ctrl+E") {
                 self.reveal(first);
@@ -445,9 +466,9 @@ impl App {
                 let Some(photo) = self.folders.get(f).and_then(|x| x.photos.get(p)) else { return };
                 ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
                 ui.label(RichText::new(file_name(&photo.path)).font(look::strong(14.0)));
-                ui.label(RichText::new(tf!("{} из {}", self.selected + 1, list.len())).color(look::SECONDARY));
+                ui.label(RichText::new(tf!("{} из {}", self.selected + 1, list.len())).color(look::secondary()));
                 if let Some(date) = &photo.date {
-                    ui.label(RichText::new(date.to_string()).color(look::SECONDARY));
+                    ui.label(RichText::new(date.to_string()).color(look::secondary()));
                 }
             });
         });
@@ -455,7 +476,7 @@ impl App {
 
     pub fn toast(&mut self, ctx: &Context, area: Rect, raised: bool) {
         let now = ctx.input(|i| i.time);
-        let busy = self.progress().filter(|_| self.viewing && (self.transfer.is_some() || self.repair.is_some()));
+        let busy = self.progress().filter(|_| self.viewing && (self.transfer.is_some() || self.repair.is_some() || self.packing.is_some()));
         let text = self.error.clone().or_else(|| self.info.clone());
         if text != self.said.0 {
             self.said = (text.clone(), now);
@@ -481,7 +502,7 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    let color = if self.error.is_some() { look::DANGER } else { look::TEXT };
+                    let color = if self.error.is_some() { look::danger() } else { look::ink() };
                     let undo = text.is_some() && text == self.undo_offer && !self.undo.is_empty();
                     let width = ui.available_width() - if undo { 160.0 } else { 48.0 };
                     let label = look::cut(ui, &text.unwrap_or_default(), width, color);
@@ -489,7 +510,7 @@ impl App {
                         label.on_hover_text(&self.report);
                     }
                     if undo && ui.add(Button::new(tr("Отменить")).min_size(vec2(0.0, look::ROW))).on_hover_text("Ctrl+Z").clicked() {
-                        self.undo(ui.ctx());
+                        self.undo(false, ui.ctx());
                     }
                     if icon_button(ui, icon::CLOSE, tr("Скрыть"), "").clicked() {
                         (self.error, self.info, self.report) = (None, None, String::new());

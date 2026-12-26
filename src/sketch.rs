@@ -1270,7 +1270,7 @@ impl App {
                 }
             }
             if sketch.saving.is_some() {
-                ui.label(RichText::new(tr("Сохраняю…")).color(look::SECONDARY));
+                ui.label(RichText::new(tr("Сохраняю…")).color(look::secondary()));
                 ui.spinner();
             }
         }, |ui| {
@@ -1281,7 +1281,7 @@ impl App {
             }
             ui.label(RichText::new(crate::file_name(&sketch.path)).font(look::strong(14.0)));
             let hint = if sketch.unsaved() { tr("Рисунок ещё не сохранён") } else { tr("Рисуйте прямо на фото") };
-            ui.label(RichText::new(hint).color(look::SECONDARY));
+            ui.label(RichText::new(hint).color(look::secondary()));
         });
         leave
     }
@@ -1313,7 +1313,7 @@ impl App {
             }
             let figures = tool_button(ui, self.pen.figure, tr("Фигуры"), tr("линия, стрелка, прямоугольник, овал"), FIGURES.contains(&now));
             let corner = figures.rect.right_bottom() - Vec2::splat(4.0);
-            ui.painter().add(Shape::convex_polygon(vec![corner, corner - vec2(4.0, 0.0), corner - vec2(0.0, 4.0)], look::MUTED, Stroke::NONE));
+            ui.painter().add(Shape::convex_polygon(vec![corner, corner - vec2(4.0, 0.0), corner - vec2(0.0, 4.0)], look::muted(), Stroke::NONE));
             Popup::menu(&figures).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 ui.set_width(220.0);
                 ui.horizontal(|ui| {
@@ -1375,7 +1375,7 @@ impl App {
     fn sketch_area(&mut self, ctx: &Context, sketch: &mut Sketch, menu: bool) -> bool {
         let Some(screen) = self.images.get(&sketch.path, Size::Screen) else {
             CentralPanel::default().frame(egui::Frame::NONE.fill(crate::SHADE)).show(ctx, |ui| {
-                ui.centered_and_justified(|ui| ui.label(RichText::new(tr("Загрузка…")).color(look::SECONDARY)));
+                ui.centered_and_justified(|ui| ui.label(RichText::new(tr("Загрузка…")).color(look::secondary())));
             });
             return false;
         };
@@ -1397,7 +1397,7 @@ impl App {
         }
         if sketch.layers.is_empty() {
             CentralPanel::default().frame(egui::Frame::NONE.fill(crate::SHADE)).show(ctx, |ui| {
-                ui.centered_and_justified(|ui| ui.label(RichText::new(tr("Открываю слои…")).color(look::SECONDARY)));
+                ui.centered_and_justified(|ui| ui.label(RichText::new(tr("Открываю слои…")).color(look::secondary())));
             });
             return false;
         }
@@ -1548,7 +1548,7 @@ impl App {
             return;
         }
         let photo = self.images.get(&sketch.path, Size::Screen).flatten();
-        let frame = egui::Frame::NONE.fill(look::SIDEBAR).inner_margin(12);
+        let frame = egui::Frame::NONE.fill(look::sidebar()).inner_margin(12);
         SidePanel::right("layers").frame(frame).resizable(false).exact_width(240.0).show(ctx, |ui| {
             if sketch.asking || sketch.saving.is_some() {
                 ui.disable();
@@ -1580,7 +1580,7 @@ impl App {
             let i = sketch.current;
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Непрозрачность")).color(look::SECONDARY));
+                ui.label(RichText::new(tr("Непрозрачность")).color(look::secondary()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(format!("{} %", sketch.layers[i].opacity)));
             });
             let mut opacity = sketch.layers[i].opacity;
@@ -1614,8 +1614,8 @@ impl App {
             let on = i == sketch.current;
             let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), HIGH), Sense::click_and_drag());
             row.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), on, &layer.name));
-            let fill = if on { look::RAISED } else if row.hovered() { look::CARD } else { Color32::TRANSPARENT };
-            let line = if row.has_focus() { look::SECONDARY } else if on { look::HAIRLINE } else { Color32::TRANSPARENT };
+            let fill = if on { look::raised() } else if row.hovered() { look::card() } else { Color32::TRANSPARENT };
+            let line = if row.has_focus() { look::secondary() } else if on { look::hairline() } else { Color32::TRANSPARENT };
             ui.painter().rect(rect, 8.0, fill, Stroke::new(1.0_f32, line), StrokeKind::Inside);
             let [w, h] = layer.canvas.size.map(|v| v as f32);
             let slot = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(48.0, 36.0));
@@ -1628,7 +1628,7 @@ impl App {
                 crate::draw(&painter, &photo.texture, small, sketch.turns, 1.0);
             }
             layer.canvas.show(&painter, small, 255);
-            let ink = if !layer.visible { look::MUTED } else if on { look::TEXT } else { look::SECONDARY };
+            let ink = if !layer.visible { look::muted() } else if on { look::ink() } else { look::secondary() };
             let text = WidgetText::from(RichText::new(&layer.name).color(ink)).into_galley(ui, Some(TextWrapMode::Truncate), 104.0, TextStyle::Body);
             ui.painter().galley(pos2(slot.right() + 12.0, rect.center().y - text.size().y / 2.0), text, ink);
             if i > 0 {
@@ -1650,7 +1650,7 @@ impl App {
                 } else if to != i {
                     let edge = (count - 1 - to) as f32 + if to < i { 1.0 } else { 0.0 };
                     let y = top + edge * (HIGH + 4.0) - 2.0;
-                    ui.painter().hline(rect.x_range(), y, Stroke::new(2.0_f32, look::ACCENT));
+                    ui.painter().hline(rect.x_range(), y, Stroke::new(2.0_f32, look::accent()));
                 }
             }
         }
@@ -1682,7 +1682,7 @@ impl App {
             let field = field.desired_rows(1).desired_width(wide).font(font).text_color(color);
             let field = ui.add(field);
             field.request_focus();
-            ui.painter().rect_stroke(field.rect.expand(4.0), 4.0, Stroke::new(1.0_f32, look::ACCENT), StrokeKind::Outside);
+            ui.painter().rect_stroke(field.rect.expand(4.0), 4.0, Stroke::new(1.0_f32, look::accent()), StrokeKind::Outside);
         });
     }
 
@@ -1691,7 +1691,7 @@ impl App {
             return false;
         }
         let mut leave = false;
-        let frame = egui::Frame::NONE.fill(look::CARD).stroke(Stroke::new(1.0_f32, look::HAIRLINE)).corner_radius(16).inner_margin(24);
+        let frame = egui::Frame::NONE.fill(look::card()).stroke(Stroke::new(1.0_f32, look::hairline())).corner_radius(16).inner_margin(24);
         let modal = Modal::new(Id::new("keep sketch")).frame(frame).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.label(RichText::new(tr("Как сохранить рисунок?")).size(18.0));
@@ -1730,11 +1730,11 @@ impl App {
 pub fn choice(ui: &mut Ui, name: &str, hint: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
-    let line = if response.has_focus() { look::SECONDARY } else { look::HAIRLINE };
-    let fill = if response.hovered() { look::RAISED } else { Color32::TRANSPARENT };
+    let line = if response.has_focus() { look::secondary() } else { look::hairline() };
+    let fill = if response.hovered() { look::raised() } else { Color32::TRANSPARENT };
     ui.painter().rect(rect, 8.0, fill, Stroke::new(1.0_f32, line), StrokeKind::Inside);
-    ui.painter().text(rect.min + vec2(16.0, 10.0), Align2::LEFT_TOP, name, FontId::proportional(14.0), look::TEXT);
-    ui.painter().text(rect.min + vec2(16.0, 32.0), Align2::LEFT_TOP, hint, FontId::proportional(12.0), look::SECONDARY);
+    ui.painter().text(rect.min + vec2(16.0, 10.0), Align2::LEFT_TOP, name, FontId::proportional(14.0), look::ink());
+    ui.painter().text(rect.min + vec2(16.0, 32.0), Align2::LEFT_TOP, hint, FontId::proportional(12.0), look::secondary());
     response
 }
 
@@ -1753,7 +1753,7 @@ fn tool_button(ui: &mut Ui, tool: Tool, name: &str, hint: &str, on: bool) -> Res
         _ => "",
     };
     let response = look::toggle(ui, glyph, name, hint, on);
-    let line = Stroke::new(1.3_f32, if on || response.hovered() { look::TEXT } else { look::SECONDARY });
+    let line = Stroke::new(1.3_f32, if on || response.hovered() { look::ink() } else { look::secondary() });
     let r = Rect::from_center_size(response.rect.center(), Vec2::splat(14.0));
     let painter = ui.painter();
     match tool {
@@ -1795,9 +1795,9 @@ fn swatch(ui: &mut Ui, name: &str, color: Color32, on: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(24.0, look::ROW), Sense::click());
     response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, name));
     let painter = ui.painter();
-    painter.circle(rect.center(), 8.0, color, Stroke::new(1.0_f32, look::MUTED));
+    painter.circle(rect.center(), 8.0, color, Stroke::new(1.0_f32, look::muted()));
     if on || response.has_focus() || response.hovered() {
-        let ring = if on { look::TEXT } else { look::MUTED };
+        let ring = if on { look::ink() } else { look::muted() };
         painter.circle_stroke(rect.center(), 11.0, Stroke::new(1.5_f32, ring));
     }
     response.on_hover_text(name)

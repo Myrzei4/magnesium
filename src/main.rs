@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod compare;
 mod edit;
 mod files;
 mod group;
@@ -7,8 +8,10 @@ mod lang;
 mod look;
 mod ora;
 mod library;
+mod rename;
 mod repair;
 mod setup;
+mod share;
 mod shell;
 mod sketch;
 mod timeline;
@@ -40,6 +43,32 @@ const HEAD: f32 = 48.0;
 const SCALE: f32 = 64.0;
 const MAX_THUMBS: usize = 1500;
 const SHADE: Color32 = Color32::from_black_alpha(165);
+const THEMES: [&str; 3] = ["Как в Windows", "Тёмная", "Светлая"];
+
+#[derive(Default)]
+struct Swipe {
+    sum: f32,
+    spent: bool,
+    last: f64,
+}
+
+impl Swipe {
+    fn feed(&mut self, dx: f32, now: f64) -> i32 {
+        if dx == 0.0 {
+            return 0;
+        }
+        if now - self.last > 0.25 {
+            *self = Self::default();
+        }
+        self.last = now;
+        self.sum += dx;
+        if self.spent || self.sum.abs() < 80.0 {
+            return 0;
+        }
+        self.spent = true;
+        if self.sum < 0.0 { 1 } else { -1 }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Size {
@@ -205,6 +234,18 @@ struct App {
     bring: Option<(Vec<PathBuf>, bool)>,
     transfer: Option<group::Transfer>,
     undo: Vec<group::Undo>,
+    redo: Vec<group::Undo>,
+    drag_out: Option<Vec<PathBuf>>,
+    rename: Option<rename::Rename>,
+    compare: Option<[PathBuf; 2]>,
+    small: Option<Vec<(PathBuf, u8)>>,
+    pack: Option<Vec<(PathBuf, u8)>>,
+    packing: Option<share::Packing>,
+    side: u32,
+    printed: (mpsc::Sender<String>, mpsc::Receiver<String>),
+    swipe: Swipe,
+    theme: usize,
+    light: Option<bool>,
     undo_offer: Option<String>,
     watching: bool,
     watch: Option<watch::Watch>,
@@ -303,6 +344,8 @@ impl App {
         app.watch(&cc.egui_ctx);
         app.order = load("order").and_then(|t| ORDERS.get(t.parse::<usize>().ok()?)).map_or(Order::Name, |o| o.0);
         app.interval = load("interval").and_then(|t| t.parse().ok()).unwrap_or(4.0_f32).clamp(1.0, 60.0);
+        app.theme = load("theme").and_then(|t| t.parse().ok()).filter(|t| *t < THEMES.len()).unwrap_or(0);
+        app.side = load("side").and_then(|t| t.parse().ok()).unwrap_or(1600).clamp(256, 8192);
         app.pen.advanced = load("advanced").is_some_and(|t| t == "true");
         lang::set(load("lang").and_then(|t| lang::LANGS.iter().position(|l| l.0 == t)).unwrap_or(0));
         app.details_open = load("details").is_some_and(|t| t == "true");
@@ -321,6 +364,18 @@ impl App {
             bring: None,
             transfer: None,
             undo: vec![],
+            redo: vec![],
+            drag_out: None,
+            rename: None,
+            compare: None,
+            small: None,
+            pack: None,
+            packing: None,
+            side: 1600,
+            printed: mpsc::channel(),
+            swipe: Swipe::default(),
+            theme: 1,
+            light: None,
             undo_offer: None,
             watching: false,
             watch: None,
@@ -861,14 +916,13 @@ impl App {
     fn ask(&mut self, ctx: &Context) {
         let Some(paths) = self.asking.clone() else { return };
         let mut answer = None;
-        let frame = egui::Frame::NONE.fill(look::CARD).stroke(Stroke::new(1.0_f32, look::HAIRLINE)).corner_radius(16).inner_margin(24);
-        let modal = Modal::new(Id::new("delete")).frame(frame).show(ctx, |ui| {
+        let modal = Modal::new(Id::new("delete")).frame(look::dialog()).show(ctx, |ui| {
             ui.set_width(360.0);
             ui.label(RichText::new(tr("Удалить в корзину?")).size(18.0));
-            ui.label(RichText::new(group::named(&paths)).color(look::SECONDARY));
+            ui.label(RichText::new(group::named(&paths)).color(look::secondary()));
             ui.add_space(16.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let main = Button::new(RichText::new(tr("В корзину")).color(look::PAGE)).fill(look::TEXT);
+                let main = Button::new(RichText::new(tr("В корзину")).color(look::page())).fill(look::ink());
                 if ui.add(main).on_hover_text("Enter").clicked() {
                     answer = Some(true);
                 }
@@ -900,8 +954,7 @@ impl App {
         if !self.settings {
             return;
         }
-        let frame = egui::Frame::NONE.fill(look::CARD).stroke(Stroke::new(1.0_f32, look::HAIRLINE)).corner_radius(16).inner_margin(24);
-        let modal = Modal::new(Id::new("settings")).frame(frame).show(ctx, |ui| {
+        let modal = Modal::new(Id::new("settings")).frame(look::dialog()).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.spacing_mut().item_spacing.y = 4.0;
             let setting = |ui: &mut Ui, name: &str, about: &str, control: &mut dyn FnMut(&mut Ui)| {
@@ -914,7 +967,7 @@ impl App {
                         }
                         ui.label(name);
                         if !about.is_empty() {
-                            ui.label(RichText::new(about).small().color(look::SECONDARY));
+                            ui.label(RichText::new(about).small().color(look::secondary()));
                         }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| control(ui));
@@ -923,7 +976,7 @@ impl App {
             };
             let line = |ui: &mut Ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().rect_filled(rect, 0.0, look::HAIRLINE);
+                ui.painter().rect_filled(rect, 0.0, look::hairline());
             };
             let close = ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("Настройки")).font(look::strong(18.0)));
@@ -931,20 +984,15 @@ impl App {
             });
             ui.add_space(4.0);
             setting(ui, tr("Язык"), "", &mut |ui| {
-                let now = lang::LANGS[lang::now()].1;
-                let button = ui.add(Button::new(format!("{now}  ⏷")).min_size(vec2(136.0, look::ROW)));
-                button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("{}: {now}", tr("Язык"))));
-                egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-                    ui.set_width(176.0);
-                    for (i, (_, name)) in lang::LANGS.iter().enumerate() {
-                        let on = lang::now() == i;
-                        if look::row(ui, if on { icon::CHECK } else { "" }, name, "", 0.0, false).clicked() && !on {
-                            lang::set(i);
-                            self.details = None;
-                            (self.error, self.info, self.report) = (None, None, String::new());
-                        }
-                    }
-                });
+                if let Some(i) = look::choice(ui, tr("Язык"), lang::now(), lang::LANGS.iter().map(|l| l.1)) {
+                    lang::set(i);
+                    self.details = None;
+                    (self.error, self.info, self.report) = (None, None, String::new());
+                }
+            });
+            line(ui);
+            setting(ui, tr("Тема"), "", &mut |ui| {
+                self.theme = look::choice(ui, tr("Тема"), self.theme, THEMES.iter().map(|t| tr(t))).unwrap_or(self.theme);
             });
             line(ui);
             setting(ui, tr("Папка с фото"), &self.root.display().to_string(), &mut |ui| {
@@ -983,7 +1031,7 @@ impl App {
         while let Ok((paths, result)) = self.deleted.1.try_recv() {
             let gone: HashSet<_> = paths.iter().filter(|p| result == Ok(true) || !p.exists()).cloned().collect();
             if !gone.is_empty() {
-                self.undo.clear();
+                self.forget_undo();
                 self.forget(&gone);
             }
             match result {
@@ -1003,7 +1051,7 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::F5)) {
             return self.rescan(ctx);
         }
-        if self.asking.is_some() || self.settings {
+        if self.asking.is_some() || self.settings || self.rename.is_some() || self.small.is_some() {
             return;
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
@@ -1018,7 +1066,10 @@ impl App {
             return;
         }
         if ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Z)) {
-            return self.undo(ctx);
+            return self.undo(false, ctx);
+        }
+        if ctx.input(|i| i.modifiers.command && (i.key_pressed(Key::Y) || i.modifiers.shift && i.key_pressed(Key::Z))) {
+            return self.undo(true, ctx);
         }
         if list.is_empty() {
             return;
@@ -1070,6 +1121,15 @@ impl App {
         if single && pressed(Key::E) && ctx.input(|i| i.modifiers.is_none()) {
             return self.start_edit(list[self.selected], ctx);
         }
+        if pressed(Key::F2) {
+            return self.start_rename(&group, ctx);
+        }
+        if pressed(Key::C) && ctx.input(|i| i.modifiers.is_none()) {
+            return self.start_compare(&group);
+        }
+        if pressed(Key::P) && ctx.input(|i| i.modifiers.command) {
+            return self.print(&group, ctx);
+        }
         if pressed(Key::Num4) && ctx.input(|i| i.modifiers.command) {
             return self.start_show(ctx);
         }
@@ -1104,7 +1164,11 @@ impl App {
         let grouped = !self.picked.is_empty();
         let chosen = if grouped { self.picked.contains(&path) } else { index == self.selected };
         let id = ui.id().with(("thumb", index));
-        let response = ui.interact(rect, id, Sense::click());
+        let free = chosen && !self.viewing && !ui.input(|i| i.any_touches());
+        let response = ui.interact(rect, id, if free { Sense::click_and_drag() } else { Sense::click() });
+        if free && response.drag_started_by(PointerButton::Primary) {
+            self.drag_out = Some(self.targets(&self.list()).into_iter().map(|at| self.path(at)).collect());
+        }
         let name = file_name(&path);
         response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, chosen, &name));
         let area = rect.shrink(2.0);
@@ -1136,37 +1200,41 @@ impl App {
                 draw_rounded(painter, &t.texture, place, Rect::from_min_size(from.to_pos2(), part), turns);
             }
             Some(None) => {
-                painter.rect_filled(area, ROUND, look::CARD);
-                painter.text(area.center(), Align2::CENTER_CENTER, tr("Не читается"), FontId::proportional(12.0), look::MUTED);
+                painter.rect_filled(area, ROUND, look::card());
+                let text = if area.width() < 88.0 || files::addons(&path).is_empty() { tr("Не читается") } else { tr("Нужно дополнение Windows") };
+                let mut job = epaint::text::LayoutJob::simple(text.to_owned(), FontId::proportional(12.0), look::muted(), area.width() - 8.0);
+                job.halign = Align::Center;
+                let text = painter.layout_job(job);
+                painter.galley(area.center() - vec2(0.0, text.size().y / 2.0), text, look::muted());
             }
             None => {
-                painter.rect_filled(area, ROUND, look::CARD);
+                painter.rect_filled(area, ROUND, look::card());
             }
         }
         if chosen {
-            painter.rect_stroke(place.shrink(3.0), ROUND - 3.0, Stroke::new(1.5_f32, look::PAGE), StrokeKind::Inside);
-            painter.rect_stroke(place, ROUND, Stroke::new(3.0_f32, look::ACCENT), StrokeKind::Inside);
+            painter.rect_stroke(place.shrink(3.0), ROUND - 3.0, Stroke::new(1.5_f32, look::page()), StrokeKind::Inside);
+            painter.rect_stroke(place, ROUND, Stroke::new(3.0_f32, look::accent()), StrokeKind::Inside);
         } else if response.hovered() {
             painter.rect_filled(place, ROUND, Color32::from_white_alpha(14));
         }
         let over = response.hovered() || star.hovered() || check.as_ref().is_some_and(|c| c.hovered());
         if grouped && chosen {
-            painter.circle_filled(check_rect.center(), 11.0, look::ACCENT);
-            painter.text(check_rect.center(), Align2::CENTER_CENTER, icon::CHECK, look::icons(12.0), look::PAGE);
+            painter.circle_filled(check_rect.center(), 11.0, look::accent());
+            painter.text(check_rect.center(), Align2::CENTER_CENTER, icon::CHECK, look::icons(12.0), look::page());
         } else if over && check.is_some() {
-            painter.circle(check_rect.center(), 11.0, Color32::from_black_alpha(150), Stroke::new(1.5_f32, look::TEXT));
+            painter.circle(check_rect.center(), 11.0, Color32::from_black_alpha(150), Stroke::new(1.5_f32, Color32::WHITE));
         }
         if starred || over {
-            let (glyph, color) = if starred { (icon::STARRED, look::ACCENT) } else { (icon::STAR, look::TEXT) };
+            let (glyph, color) = if starred { (icon::STARRED, look::ACCENT) } else { (icon::STAR, Color32::WHITE) };
             painter.circle_filled(star_rect.center(), 12.0, Color32::from_black_alpha(150));
             painter.text(star_rect.center(), Align2::CENTER_CENTER, glyph, look::icons(14.0), color);
         }
         let twin = if self.on_twins() && !self.viewing { self.twin_label(&path) } else { None };
         if let Some(text) = &twin {
-            let text = painter.layout_no_wrap(text.clone(), FontId::proportional(12.0), look::TEXT);
+            let text = painter.layout_no_wrap(text.clone(), FontId::proportional(12.0), Color32::WHITE);
             let plate = Rect::from_min_size(place.left_bottom() + vec2(4.0, -24.0), text.size() + vec2(12.0, 4.0));
             painter.rect_filled(plate, 4.0, Color32::from_black_alpha(170));
-            painter.galley(plate.min + vec2(6.0, 2.0), text, look::TEXT);
+            painter.galley(plate.min + vec2(6.0, 2.0), text, Color32::WHITE);
         }
         let name = if twin.is_some() { path.to_string_lossy().into_owned() } else { name };
         let out = (response.clicked(), response.double_clicked(), star.clicked(), check.is_some_and(|c| c.clicked()));
@@ -1219,14 +1287,14 @@ impl App {
                     label = y;
                     tick = y + 8.0;
                     years.push((y, layout.top(section)));
-                    painter.rect_filled(Rect::from_min_max(pos2(rect.left(), y - 4.0), pos2(rect.right(), y + 18.0)), 0.0, look::PAGE);
-                    painter.text(pos2(rect.right() - 8.0, y), Align2::RIGHT_TOP, year, FontId::proportional(12.0), look::SECONDARY);
+                    painter.rect_filled(Rect::from_min_max(pos2(rect.left(), y - 4.0), pos2(rect.right(), y + 18.0)), 0.0, look::page());
+                    painter.text(pos2(rect.right() - 8.0, y), Align2::RIGHT_TOP, year, FontId::proportional(12.0), look::secondary());
                     continue;
                 }
             }
             if y - tick >= 8.0 {
                 tick = y;
-                painter.circle_filled(pos2(rect.right() - 12.0, y + 8.0), 1.5, look::MUTED);
+                painter.circle_filled(pos2(rect.right() - 12.0, y + 8.0), 1.5, look::muted());
             }
         }
         let mut offset = self.grid.0;
@@ -1239,15 +1307,15 @@ impl App {
                 self.jump = Some(offset);
             }
             let name = self.month_name(layout.section_at(target));
-            let galley = painter.layout_no_wrap(name, FontId::proportional(14.0), look::TEXT);
+            let galley = painter.layout_no_wrap(name, FontId::proportional(14.0), look::ink());
             let bubble = Rect::from_min_size(pos2(rect.left() - galley.size().x - 16.0, y - 16.0), vec2(galley.size().x + 16.0, 32.0));
             let above = ui.ctx().layer_painter(LayerId::new(egui::Order::Tooltip, response.id));
-            above.rect(bubble, 8.0, look::CARD, Stroke::new(1.0_f32, look::HAIRLINE), StrokeKind::Inside);
-            above.galley(bubble.min + vec2(8.0, 16.0 - galley.size().y / 2.0), galley, look::TEXT);
+            above.rect(bubble, 8.0, look::card(), Stroke::new(1.0_f32, look::hairline()), StrokeKind::Inside);
+            above.galley(bubble.min + vec2(8.0, 16.0 - galley.size().y / 2.0), galley, look::ink());
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let y = place(offset).min(rect.bottom() - 2.0);
-        painter.rect_filled(Rect::from_min_size(pos2(rect.left() + 8.0, y), vec2(rect.width() - 8.0, 2.0)), 1.0, look::ACCENT);
+        painter.rect_filled(Rect::from_min_size(pos2(rect.left() + 8.0, y), vec2(rect.width() - 8.0, 2.0)), 1.0, look::accent());
     }
 
     fn grid(&mut self, ui: &mut Ui, list: &[(usize, usize)], layout: &Shelf) {
@@ -1269,6 +1337,9 @@ impl App {
         }
         if let Some(offset) = self.jump.take() {
             area = area.vertical_scroll_offset(offset);
+        }
+        if ui.rect_contains_pointer(place) {
+            self.tile = (self.tile * ui.input(|i| i.zoom_delta())).clamp(96.0, 256.0);
         }
         let mut action = None;
         let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
@@ -1293,16 +1364,16 @@ impl App {
                 }
             }
             if let Some(band) = band {
-                ui.painter().rect(band, 2.0, look::ACCENT.gamma_multiply(0.15), Stroke::new(1.0_f32, look::ACCENT), StrokeKind::Inside);
+                ui.painter().rect(band, 2.0, look::accent().gamma_multiply(0.15), Stroke::new(1.0_f32, look::accent()), StrokeKind::Inside);
             }
             for section in shown.filter(|_| head > 0.0) {
                 let y = layout.top(section).max(view.min.y.min(layout.top(section + 1) - head));
                 let rect = Rect::from_min_size(origin + vec2(0.0, y), vec2(ui.available_width(), head));
                 let painter = ui.painter();
-                painter.rect_filled(rect.with_min_y(rect.top() - 8.0), 0.0, look::PAGE);
-                let title = painter.text(rect.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, self.month_name(section), look::strong(16.0), look::TEXT);
+                painter.rect_filled(rect.with_min_y(rect.top() - 8.0), 0.0, look::page());
+                let title = painter.text(rect.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, self.month_name(section), look::strong(16.0), look::ink());
                 let count = tf!("{} фото", layout.photos(section).len());
-                painter.text(title.right_center() + vec2(10.0, 1.0), Align2::LEFT_CENTER, count, FontId::proportional(12.0), look::MUTED);
+                painter.text(title.right_center() + vec2(10.0, 1.0), Align2::LEFT_CENTER, count, FontId::proportional(12.0), look::muted());
             }
         });
         self.grid = (out.state.offset.y, out.inner_rect.height());
@@ -1381,7 +1452,7 @@ impl App {
         }
         rows.push((tr("Папка"), self.folders[f].path.display().to_string()));
         let name = file_name(&photo.path);
-        let frame = egui::Frame::NONE.fill(look::SIDEBAR).inner_margin(16);
+        let frame = egui::Frame::NONE.fill(look::sidebar()).inner_margin(16);
         let mut close = false;
         SidePanel::right("details").resizable(false).exact_width(280.0).frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -1395,8 +1466,8 @@ impl App {
                 ui.add(Label::new(name).wrap());
                 for (title, value) in rows {
                     ui.add_space(12.0);
-                    ui.label(RichText::new(title).small().color(look::MUTED));
-                    ui.add(Label::new(RichText::new(value).color(look::SECONDARY)).wrap());
+                    ui.label(RichText::new(title).small().color(look::muted()));
+                    ui.add(Label::new(RichText::new(value).color(look::secondary())).wrap());
                 }
             });
         });
@@ -1438,7 +1509,55 @@ impl App {
         }
     }
 
+    fn gestures(&mut self, ui: &Ui, response: &Response, count: usize) {
+        if self.zoom > 1.0 || self.show.is_some() {
+            return;
+        }
+        let (touch, pinch, scroll, now) = ui.input(|i| (i.any_touches(), i.multi_touch().is_some(), i.smooth_scroll_delta, i.time));
+        if response.drag_started_by(PointerButton::Primary) && !touch {
+            self.drag_out = self.selected_path().map(|p| vec![p]);
+        }
+        let dx = if touch && !pinch {
+            response.drag_delta().x
+        } else if response.hovered() && scroll.x.abs() > scroll.y.abs() {
+            scroll.x
+        } else {
+            0.0
+        };
+        let next = self.selected as i64 + self.swipe.feed(dx, now) as i64;
+        if next != self.selected as i64 && (0..count as i64).contains(&next) {
+            self.selected = next as usize;
+            (self.error, self.info) = (None, None);
+            self.view(true);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn addons(&mut self, ui: &mut Ui, path: &Path, area: Rect) {
+        let place = Rect::from_center_size(area.center(), vec2(area.width().min(440.0), 200.0));
+        ui.scope_builder(UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Center)), |ui| {
+            let kind = path.extension().unwrap_or_default().to_string_lossy().to_uppercase();
+            ui.label(RichText::new(tf!("Windows не открывает этот файл {}", kind)).size(16.0));
+            let about = tr("Для таких файлов нужны дополнения из Microsoft Store. Если они уже стоят, файл повреждён");
+            ui.add(Label::new(RichText::new(about).color(look::secondary())).wrap());
+            ui.add_space(8.0);
+            for (name, id) in files::addons(path) {
+                if ui.add(Button::new(*name).min_size(vec2(240.0, look::ROW))).on_hover_text(tr("Открыть в Microsoft Store")).clicked() {
+                    if let Err(e) = files::open(&format!("ms-windows-store://pdp/?ProductId={id}")) {
+                        self.say(Err(tf!("Microsoft Store не открылся: {}", e.message())));
+                    }
+                }
+            }
+            if ui.add(Button::new(tr("Проверить снова")).frame(false)).clicked() {
+                self.images.cache.retain(|_, c| c.texture.is_some());
+            }
+        });
+    }
+
     fn photo(&mut self, ui: &mut Ui, list: &[(usize, usize)]) {
+        let area = ui.max_rect();
+        let response = ui.interact(area, ui.id().with("photo"), Sense::click_and_drag());
+        self.gestures(ui, &response, list.len());
         let path_at = |i: usize| self.folders[list[i].0].photos[list[i].1].path.clone();
         let path = path_at(self.selected);
         let turns = self.folders[list[self.selected].0].photos[list[self.selected].1].turns;
@@ -1448,9 +1567,7 @@ impl App {
             .map(path_at)
             .collect();
 
-        let area = ui.max_rect();
         let ppp = ui.ctx().pixels_per_point();
-        let response = ui.interact(area, ui.id().with("photo"), Sense::click_and_drag());
         let screen = self.images.get(&path, Size::Screen);
         let shown_now = match &screen {
             Some(t) => t.clone(),
@@ -1464,7 +1581,7 @@ impl App {
             let base = fit(size, area.shrink(margin), limit);
             let actual = (size.x / ppp / base.width()).max(1.0);
             let goal = (response.double_clicked() && screen.is_some()).then(|| if self.zoom > 1.0 { 1.0 } else { actual });
-            let rect = self.pan_zoom(ui, &response, area, base, goal, response.drag_delta());
+            let rect = self.pan_zoom(ui, &response, area, base, goal, response.drag_delta() + vec2(ui.input(|i| i.smooth_scroll_delta.x), 0.0));
             let shown = rect.size();
             let mut loading = false;
             if screen.is_some() {
@@ -1485,6 +1602,9 @@ impl App {
             draw(ui.painter(), &old.texture, old.rect, old.turns, 1.0);
         } else {
             (self.shown, self.fade) = (None, None);
+            if screen.is_some() && self.show.is_none() && !files::addons(&path).is_empty() {
+                return self.addons(ui, &path, area);
+            }
             let text = if screen.is_some() { tr("Не удалось открыть файл") } else { tr("Загрузка…") };
             ui.painter().text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::GRAY);
         }
@@ -1497,7 +1617,11 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         let old = self.zoom;
         if response.hovered() {
-            let wheel = ui.input(|i| i.smooth_scroll_delta.y / 300.0 + i.zoom_delta().ln());
+            let wheel = ui.input(|i| {
+                let scroll = i.smooth_scroll_delta;
+                let up = if scroll.x.abs() > scroll.y.abs() { 0.0 } else { scroll.y };
+                up / 300.0 + i.zoom_delta().ln()
+            });
             self.zoom = (self.zoom * wheel.exp()).clamp(1.0, 32.0);
         }
         self.zoom = goal.unwrap_or(self.zoom);
@@ -1576,8 +1700,12 @@ fn copy_path(path: &Path, word: &str, kind: &str, n: usize) -> PathBuf {
 }
 
 fn write_copy(path: &Path, word: &str, kind: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    for n in 1..100 {
-        let copy = copy_path(path, word, kind, n);
+    write_new(|n| copy_path(path, word, kind, n), bytes)
+}
+
+fn write_new(name: impl Fn(usize) -> PathBuf, bytes: &[u8]) -> Result<PathBuf, String> {
+    for n in 1..10_000 {
+        let copy = name(n);
         let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&copy) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -1663,11 +1791,21 @@ fn fit(size: Vec2, area: Rect, limit: f32) -> Rect {
 
 impl App {
     fn frame(&mut self, ctx: &Context) {
+        let on_photo = self.viewing || self.compare.is_some() || self.sketch.is_some() || self.edit.is_some();
+        let light = !on_photo && match self.theme { 0 => files::windows_light(), n => n == 2 };
+        if self.light != Some(light) {
+            self.light = Some(light);
+            look::set_light(ctx, light);
+        }
         self.images.receive(ctx);
         self.receive_folders();
         self.receive_repair();
         self.receive_deleted();
         self.receive_transfer(ctx);
+        self.receive_packing();
+        if let Ok(e) = self.printed.1.try_recv() {
+            self.say(Err(tf!("Окно печати не открылось: {}", e)));
+        }
         self.receive_changes();
         self.receive_dates();
         match self.picker.as_ref().map(|rx| rx.try_recv()) {
@@ -1675,24 +1813,26 @@ impl App {
                 self.picker = None;
                 if let Some((paths, moving)) = self.bring.take() {
                     self.start_transfer(paths, moving, root, ctx);
+                } else if let Some(group) = self.pack.take() {
+                    self.start_packing(group, Some(root), ctx);
                 } else {
                     self.root = root;
                     self.alone = false;
                     self.rescan(ctx);
                 }
             }
-            Some(Err(mpsc::TryRecvError::Disconnected)) => (self.picker, self.bring) = (None, None),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => (self.picker, self.bring, self.pack) = (None, None, None),
             _ => {}
         }
         self.refresh_timeline(ctx);
         self.run_twins(ctx);
-        if self.run_show(ctx) || self.run_sketch(ctx) || self.run_edit(ctx) {
+        if self.run_show(ctx) || self.run_compare(ctx) || self.run_sketch(ctx) || self.run_edit(ctx) {
             return;
         }
 
         if !self.viewing {
-            SidePanel::left("places").default_width(232.0).min_width(200.0).frame(egui::Frame::NONE.fill(look::SIDEBAR).inner_margin(12)).show(ctx, |ui| self.sidebar(ui));
-            let bar = egui::Frame::NONE.fill(look::PAGE).inner_margin(Margin { left: 16, right: 12, top: 12, bottom: 8 });
+            SidePanel::left("places").default_width(232.0).min_width(200.0).frame(egui::Frame::NONE.fill(look::sidebar()).inner_margin(12)).show(ctx, |ui| self.sidebar(ui));
+            let bar = egui::Frame::NONE.fill(look::page()).inner_margin(Margin { left: 16, right: 12, top: 12, bottom: 8 });
             TopBottomPanel::top("top").frame(bar).exact_height(52.0).show_separator_line(false).show(ctx, |ui| self.top_bar(ui));
         }
         let list = self.list();
@@ -1727,7 +1867,7 @@ impl App {
             }).inner;
             self.toast(ctx, area, false);
         } else {
-            let area = CentralPanel::default().frame(egui::Frame::NONE.fill(look::PAGE).inner_margin(Margin { left: 14, right: 8, top: 4, bottom: 0 })).show(ctx, |ui| {
+            let area = CentralPanel::default().frame(egui::Frame::NONE.fill(look::page()).inner_margin(Margin { left: 14, right: 8, top: 4, bottom: 0 })).show(ctx, |ui| {
                 let area = ui.max_rect();
                 if list.is_empty() {
                     let text = match (self.scan.is_some(), self.place) {
@@ -1739,7 +1879,7 @@ impl App {
                         (_, Place::Starred) => tr("Пока нет фото со звёздочкой. Выберите фото и нажмите пробел."),
                         _ => tr("Здесь нет фотографий. Выберите другую папку."),
                     };
-                    ui.centered_and_justified(|ui| ui.label(RichText::new(text).color(look::SECONDARY)));
+                    ui.centered_and_justified(|ui| ui.label(RichText::new(text).color(look::secondary())));
                 } else {
                     self.grid(ui, &list, &self.layout(list.len(), width));
                 }
@@ -1752,6 +1892,8 @@ impl App {
         }
         self.ask(ctx);
         self.settings_window(ctx);
+        self.rename_window(ctx);
+        self.small_window(ctx);
         self.images.wanted.sort_by_key(|k| k.1 == Size::Thumb || !self.viewing);
         self.images.submit();
     }
@@ -1768,6 +1910,11 @@ impl eframe::App for App {
             }
         }
         self.frame(ctx);
+        if let Some(paths) = self.drag_out.take() {
+            if let Err(e) = files::drag(&paths, self.window) {
+                self.say(Err(tf!("Не удалось перетащить: {}", e.message())));
+            }
+        }
     }
 
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
@@ -1788,6 +1935,8 @@ impl eframe::App for App {
         storage.set_string("tile", self.tile.to_string());
         let order = ORDERS.iter().position(|o| o.0 == self.order).unwrap_or(0);
         storage.set_string("order", order.to_string());
+        storage.set_string("theme", self.theme.to_string());
+        storage.set_string("side", self.side.to_string());
         storage.set_string("details", self.details_open.to_string());
         storage.set_string("advanced", self.pen.advanced.to_string());
         storage.set_string("lang", lang::LANGS[lang::now()].0.to_owned());
@@ -2045,6 +2194,130 @@ mod tests {
             (w.inner_size.unwrap(), w.position.is_some(), w.maximized)
         };
         assert_eq!((open([64.0, 64.0]), open([900.0, 600.0])), ((USUAL, false, Some(true)), (vec2(900.0, 600.0), true, Some(true))));
+    }
+
+    #[test]
+    fn one_swipe_is_one_photo() {
+        let mut swipe = Swipe::default();
+        let mut run = |dx: f32, from: f64| (0..20).map(|i| swipe.feed(dx, from + i as f64 * 0.02)).sum::<i32>();
+        assert_eq!((run(-20.0, 1.0), run(20.0, 2.0), run(-3.0, 3.0), run(0.0, 4.0)), (1, -1, 0, 0));
+    }
+
+    #[test]
+    fn everyday_actions() {
+        let dir = std::env::temp_dir().join(format!("viewer-daily-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join("photo.jpg");
+        for name in ["1.jpg", "2.jpg", "3.jpg"] {
+            std::fs::copy(&photo, dir.join(name)).unwrap();
+        }
+        std::fs::write(dir.join("4.heic"), "не снимок").unwrap();
+        std::fs::write(dir.join(".picasa.ini"), "[1.jpg]\r\nstar=yes\r\n").unwrap();
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, dir.clone(), None, 160.0);
+        while app.scan.is_some() {
+            step(&mut app, &ctx, 0.0, vec![]);
+        }
+        let names = |app: &App| app.folders[0].photos.iter().map(|p| file_name(&p.path)).collect::<Vec<_>>();
+        let wait = |app: &mut App, time: f64| while app.transfer.is_some() || app.packing.is_some() || app.rename.as_ref().is_some_and(|r| r.busy()) {
+            step(app, &ctx, time, vec![]);
+            thread::sleep(std::time::Duration::from_millis(5));
+        };
+        step(&mut app, &ctx, 1.0, key(Key::F2, Modifiers::NONE));
+        for i in 0..3 {
+            step(&mut app, &ctx, 1.1 + i as f64 * 0.1, vec![]);
+        }
+        step(&mut app, &ctx, 1.5, vec![Event::Text("море".into())]);
+        step(&mut app, &ctx, 1.6, key(Key::Enter, Modifiers::NONE));
+        assert!(app.rename.is_none() && app.transfer.is_some());
+        wait(&mut app, 1.7);
+        assert_eq!((names(&app), app.info.as_deref()), (["2.jpg", "3.jpg", "4.heic", "море.jpg"].map(String::from).to_vec(), Some("Переименовано фото: 1")));
+        assert!(app.selected == 3 && app.folders[0].photos[3].starred && !app.viewing);
+        step(&mut app, &ctx, 2.0, key(Key::Z, Modifiers::COMMAND));
+        wait(&mut app, 2.1);
+        assert_eq!((names(&app)[0].as_str(), app.selected, app.folders[0].photos[0].starred), ("1.jpg", 0, true));
+        step(&mut app, &ctx, 2.2, key(Key::Y, Modifiers::COMMAND));
+        wait(&mut app, 2.3);
+        assert_eq!((names(&app)[3].as_str(), app.undo.len(), app.redo.len()), ("море.jpg", 1, 0));
+        step(&mut app, &ctx, 2.4, key(Key::Space, Modifiers::NONE));
+        step(&mut app, &ctx, 2.5, key(Key::Z, Modifiers::COMMAND));
+        assert!(app.folders[0].photos[3].starred);
+        step(&mut app, &ctx, 2.6, key(Key::Y, Modifiers::COMMAND));
+        assert!(!app.folders[0].photos[3].starred && app.redo.is_empty());
+        app.picked = [dir.join("2.jpg"), dir.join("3.jpg")].into();
+        app.start_rename(&[(0, 0), (0, 1)], &ctx);
+        wait(&mut app, 3.0);
+        for i in 0..3 {
+            step(&mut app, &ctx, 3.1 + i as f64 * 0.1, vec![]);
+        }
+        step(&mut app, &ctx, 3.5, vec![Event::Text("Крым".into())]);
+        press(&mut app, &ctx, 3.7, "Сохранить имя");
+        wait(&mut app, 4.0);
+        assert!(names(&app).iter().filter(|n| n.ends_with("Крым 001.jpg") || n.ends_with("Крым 002.jpg")).count() == 2 && app.picked.len() == 2, "{:?}", names(&app));
+
+        step(&mut app, &ctx, 5.0, key(Key::C, Modifiers::NONE));
+        assert!(app.compare.is_some());
+        while app.compare.as_ref().is_some_and(|c| !c.iter().all(|p| app.images.cache.contains_key(&(p.clone(), Size::Screen)))) {
+            step(&mut app, &ctx, 5.1, vec![]);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        step(&mut app, &ctx, 5.2, vec![Event::PointerMoved(pos2(900.0, 400.0))]);
+        step(&mut app, &ctx, 5.3, vec![Event::Zoom(2.0)]);
+        assert!((app.zoom - 2.0).abs() < 0.01 && app.light == Some(false));
+        step(&mut app, &ctx, 5.5, key(Key::Escape, Modifiers::NONE));
+        assert!(app.compare.is_none() && app.zoom == 1.0);
+
+        app.side = 256;
+        for _ in 0..2 {
+            app.start_packing(vec![(photo.clone(), 1)], Some(dir.join("out")), &ctx);
+            wait(&mut app, 6.0);
+        }
+        assert_eq!(app.error, None);
+        let size = |name| image::Decoder::new().unwrap().size(&dir.join("out").join(name)).unwrap();
+        assert!(size("photo.jpg").iter().max() == Some(&256) && size("photo (2).jpg") == size("photo.jpg"), "{:?}", size("photo.jpg"));
+
+        app.drop_group();
+        (app.selected, app.active) = (0, false);
+        let button = |pos, pressed| vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }];
+        for (x, own) in [(330.0, true), (500.0, false)] {
+            let time = 7.0 + x as f64 / 100.0;
+            step(&mut app, &ctx, time, vec![Event::PointerMoved(pos2(x, 140.0))]);
+            step(&mut app, &ctx, time + 0.02, button(pos2(x, 140.0), true));
+            step(&mut app, &ctx, time + 0.04, vec![Event::PointerMoved(pos2(x + 30.0, 150.0))]);
+            step(&mut app, &ctx, time + 0.06, vec![Event::PointerMoved(pos2(x + 40.0, 160.0))]);
+            assert_eq!((app.drag_out.take().map(|d| d.len()), app.band.is_some()), if own { (Some(1), false) } else { (None, true) }, "{x}");
+            step(&mut app, &ctx, time + 0.08, button(pos2(x + 40.0, 160.0), false));
+        }
+        app.drop_group();
+
+        app.selected = 0;
+        app.view(true);
+        step(&mut app, &ctx, 20.0, vec![Event::PointerMoved(pos2(600.0, 400.0))]);
+        for i in 0..30 {
+            let wheel = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(-20.0, 0.0), modifiers: Modifiers::NONE };
+            step(&mut app, &ctx, 20.1 + i as f64 * 0.02, vec![wheel]);
+        }
+        assert_eq!((app.selected, app.zoom), (1, 1.0));
+
+        app.selected = app.folders[0].photos.iter().position(|p| p.path.ends_with("4.heic")).unwrap();
+        let heic = (dir.join("4.heic"), Size::Screen);
+        while !app.images.cache.contains_key(&heic) {
+            step(&mut app, &ctx, 21.0, vec![]);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        step(&mut app, &ctx, 21.1, vec![]);
+        let shown = labels(&mut app, &ctx, 21.2);
+        assert!(["HEIF Image Extension", "HEVC Video Extensions", "Проверить снова"].iter().all(|t| shown.iter().any(|s| s == t)), "{shown:?}");
+
+        app.theme = 2;
+        step(&mut app, &ctx, 22.0, vec![]);
+        assert_eq!(app.light, Some(false));
+        app.view(false);
+        step(&mut app, &ctx, 22.1, vec![]);
+        assert!(app.light == Some(true) && look::page().r() > 200 && !ctx.style().visuals.dark_mode);
+        look::set_light(&ctx, false);
+        clean_up(&dir);
     }
 
     #[test]
@@ -2461,7 +2734,7 @@ mod tests {
         assert!(app.error.as_deref().is_some_and(|e| e.starts_with("Отменять нечего")));
         app.rotate(&[(0, 0), (0, 1)], 1);
         app.folders[0].photos[1].turns = 3;
-        app.undo(&ctx);
+        app.undo(false, &ctx);
         assert_eq!((app.folders[0].photos[0].turns, app.folders[0].photos[1].turns, app.error.is_some()), (0, 3, true));
         app.folders[0].photos[1].turns = 1;
         app.rotate(&[(0, 1)], 3);

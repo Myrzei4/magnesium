@@ -251,6 +251,14 @@ pub fn for_screen(image: ColorImage, icc: Option<&[u8]>) -> ColorImage {
 }
 
 pub fn encode(photo: &ColorImage, jpeg: bool, source: &Path) -> Result<Vec<u8>> {
+    write(photo, jpeg, source, false)
+}
+
+pub fn encode_small(photo: &ColorImage, source: &Path) -> Result<Vec<u8>> {
+    write(photo, true, source, true)
+}
+
+fn write(photo: &ColorImage, jpeg: bool, source: &Path, send: bool) -> Result<Vec<u8>> {
     unsafe {
         let decoder = Decoder::new()?;
         let wic = &decoder.wic;
@@ -262,7 +270,8 @@ pub fn encode(photo: &ColorImage, jpeg: bool, source: &Path) -> Result<Vec<u8>> 
         encoder.CreateNewFrame(&mut frame, &mut options)?;
         let (frame, options) = (frame.unwrap(), options.unwrap());
         if jpeg {
-            for (name, value) in [(w!("ImageQuality"), 0.95_f32.into()), (w!("JpegYCrCbSubsampling"), (WICJpegYCrCbSubsampling444.0 as u8).into())] {
+            let (quality, color) = if send { (0.85_f32, WICJpegYCrCbSubsampling420) } else { (0.95, WICJpegYCrCbSubsampling444) };
+            for (name, value) in [(w!("ImageQuality"), quality.into()), (w!("JpegYCrCbSubsampling"), (color.0 as u8).into())] {
                 let option = PROPBAG2 { pstrName: PWSTR(name.as_ptr() as *mut u16), ..Default::default() };
                 options.Write(1, &option, &value)?;
             }
@@ -273,7 +282,7 @@ pub fn encode(photo: &ColorImage, jpeg: bool, source: &Path) -> Result<Vec<u8>> 
         let mut pixel = if jpeg { GUID_WICPixelFormat24bppBGR } else { GUID_WICPixelFormat32bppBGRA };
         frame.SetPixelFormat(&mut pixel)?;
         if jpeg {
-            let _ = copy_details(wic, source, &frame);
+            let _ = copy_details(wic, source, &frame, !send);
         }
         for rows in photo.pixels.chunks(w * 256) {
             let bytes: Vec<u8> = if jpeg {
@@ -300,14 +309,14 @@ pub fn encode(photo: &ColorImage, jpeg: bool, source: &Path) -> Result<Vec<u8>> 
     }
 }
 
-unsafe fn copy_details(wic: &IWICImagingFactory, source: &Path, frame: &IWICBitmapFrameEncode) -> Result<()> {
+unsafe fn copy_details(wic: &IWICImagingFactory, source: &Path, frame: &IWICBitmapFrameEncode, with_place: bool) -> Result<()> {
     let decoder = wic.CreateDecoderFromFilename(&HSTRING::from(source), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
     let reader = decoder.GetFrame(0)?.GetMetadataQueryReader()?;
     let writer = frame.GetMetadataQueryWriter()?;
     let main = [271, 272, 315, 33432].map(|t| ("", t));
     let exif = [33434, 33437, 34850, 34855, 36867, 36868, 37380, 37385, 37386, 41989, 42036].map(|t| ("/exif", t));
     let place = [0, 1, 2, 3, 4, 5, 6, 7, 29].map(|t| ("/gps", t));
-    for (group, tag) in main.into_iter().chain(exif).chain(place) {
+    for (group, tag) in main.into_iter().chain(exif).chain(place.into_iter().filter(|_| with_place)) {
         for root in ["/app1/ifd", "/ifd"] {
             let mut value = PROPVARIANT::default();
             if reader.GetMetadataByName(&HSTRING::from(format!("{root}{group}/{{ushort={tag}}}")), &mut value).is_ok() {
@@ -580,6 +589,22 @@ pub fn pick_folder(title: &str) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_copy_has_no_place() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join("place.jpg");
+        let photo = full(&path, 0, None).unwrap();
+        for (bytes, place) in [(encode(&photo, true, &path).unwrap(), true), (encode_small(&photo, &path).unwrap(), false)] {
+            unsafe {
+                let decoder = Decoder::new().unwrap();
+                let stream = SHCreateMemStream(Some(&bytes)).unwrap();
+                let file = decoder.wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).unwrap();
+                let reader = file.GetFrame(0).unwrap().GetMetadataQueryReader().unwrap();
+                let has = |name| reader.GetMetadataByName(name, &mut PROPVARIANT::default()).is_ok();
+                assert_eq!((has(w!("/app1/ifd/exif/{ushort=36867}")), has(w!("/app1/ifd/gps/{ushort=2}")), has(w!("/app1/ifd/gps"))), (true, place, place));
+            }
+        }
+    }
 
     #[test]
     fn shot_details() {

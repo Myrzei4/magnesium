@@ -171,9 +171,7 @@ pub fn run() -> State {
 
 pub fn choose_default() -> io::Result<()> {
     // Не через explorer.exe: адрес с параметром он не понимает и открывает обычную папку.
-    let page = HSTRING::from("ms-settings:defaultapps?registeredAppUser=Viewer");
-    let code = unsafe { ShellExecuteW(None, None, &page, None, None, SW_SHOWNORMAL) }.0 as i32;
-    if code > 32 { Ok(()) } else { Err(io::Error::from_raw_os_error(code)) }
+    Ok(crate::files::open("ms-settings:defaultapps?registeredAppUser=Viewer")?)
 }
 
 pub fn uninstall() {

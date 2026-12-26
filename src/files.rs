@@ -10,11 +10,11 @@ use std::{
     time::Duration,
 };
 use windows::{
-    core::{implement, Ref, Result, HRESULT, HSTRING, PCWSTR},
+    core::{implement, w, Ref, Result, GUID, HRESULT, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{E_ABORT, HANDLE, HWND},
-        System::{Com::*, DataExchange::*, Memory::*, Power::*},
-        UI::Shell::*,
+        Foundation::{E_ABORT, HANDLE, HWND, LPARAM, POINTL, WPARAM},
+        System::{Com::*, DataExchange::*, Memory::*, Ole::*, Power::*, Registry::*, SystemServices::MK_LBUTTON},
+        UI::{Shell::*, WindowsAndMessaging::{DispatchMessageW, GetMessageW, PostMessageW, MSG, SW_SHOWNORMAL, WM_LBUTTONUP}},
     },
 };
 
@@ -61,7 +61,10 @@ impl IFileOperationProgressSink_Impl for Watcher_Impl {
     fn StartOperations(&self) -> Result<()> { Ok(()) }
     fn FinishOperations(&self, _: HRESULT) -> Result<()> { Ok(()) }
     fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
-    fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+    fn PostRenameItem(&self, _: u32, old: Ref<IShellItem>, _: &PCWSTR, code: HRESULT, new: Ref<IShellItem>) -> Result<()> {
+        self.0.placed(old, new, code);
+        Ok(())
+    }
     fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostMoveItem(&self, _: u32, old: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, code: HRESULT, new: Ref<IShellItem>) -> Result<()> {
         self.0.placed(old, new, code);
@@ -152,7 +155,9 @@ pub fn transfer(files: &[(PathBuf, PathBuf)], moving: bool, window: isize) -> (V
             let to: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(target.parent().unwrap_or(target)), None)?;
             let name = HSTRING::from(target.file_name().unwrap_or_default());
             let sink: IFileOperationProgressSink = Watcher(outcome.clone()).into();
-            if moving {
+            if moving && path.parent() == target.parent() {
+                op.RenameItem(&item, &name, &sink)?;
+            } else if moving {
                 op.MoveItem(&item, &to, &name, &sink)?;
             } else {
                 op.CopyItem(&item, &to, &name, &sink)?;
@@ -166,9 +171,81 @@ pub fn transfer(files: &[(PathBuf, PathBuf)], moving: bool, window: isize) -> (V
         result
     });
     let mut done = std::mem::take(&mut *outcome.done.lock().unwrap());
-    done.retain(|(old, new)| new.exists() && old.exists() != moving);
+    done.retain(|(old, new)| new.exists() && (old.exists() != moving || moving && same(old, new)));
     let trouble = result.err().filter(|_| done.len() < files.len()).map(|e| e.message()).filter(|m| !m.is_empty());
     (done, trouble)
+}
+
+pub fn same(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+fn bundle(paths: &[PathBuf]) -> Result<IDataObject> {
+    unsafe {
+        let mut ids = vec![];
+        for path in paths {
+            let mut id = std::ptr::null_mut();
+            if SHParseDisplayName(&HSTRING::from(path.as_path()), None, &mut id, 0, None).is_ok() {
+                ids.push(id as *const _);
+            }
+        }
+        let data = SHCreateShellItemArrayFromIDLists(&ids).and_then(|all| all.BindToHandler(None, &BHID_DataObject));
+        ids.into_iter().for_each(|id| ILFree(Some(id)));
+        data
+    }
+}
+
+pub fn drag(paths: &[PathBuf], window: isize) -> Result<()> {
+    let window = HWND(window as _);
+    let result = bundle(paths).and_then(|data| unsafe { SHDoDragDrop(Some(window), &data, None::<&IDropSource>, DROPEFFECT_COPY) });
+    // Отпускание мыши забрала Windows, а окно всё ещё считает кнопку нажатой.
+    unsafe { PostMessageW(Some(window), WM_LBUTTONUP, WPARAM(0), LPARAM(0)) }.and(result.map(drop))
+}
+
+pub fn print(paths: &[PathBuf]) -> Result<()> {
+    const PHOTO_PRINTING: GUID = GUID::from_u128(0x60fd46de_f830_4894_a628_6fa81bc0190d);
+    unsafe {
+        OleInitialize(None)?;
+        let result = (|| {
+            let printer: IDropTarget = CoCreateInstance(&PHOTO_PRINTING, None, CLSCTX_INPROC_SERVER)?;
+            let (data, mut effect) = (bundle(paths)?, DROPEFFECT_COPY);
+            printer.DragEnter(&data, MK_LBUTTON, POINTL::default(), &mut effect)?;
+            effect = DROPEFFECT_COPY;
+            printer.Drop(&data, MK_LBUTTON, POINTL::default(), &mut effect)?;
+            // Список файлов окно печати спрашивает у этого потока и позже, пока открыто.
+            // ponytail: когда оно закроется, неизвестно, поэтому поток спит до выхода из программы.
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                DispatchMessageW(&message);
+            }
+            Ok(())
+        })();
+        OleUninitialize();
+        result
+    }
+}
+
+pub fn open(address: &str) -> Result<()> {
+    let code = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(address), None, None, SW_SHOWNORMAL) }.0 as usize;
+    if code > 32 { Ok(()) } else { Err(HRESULT::from_win32(code as u32).into()) }
+}
+
+pub fn addons(path: &Path) -> &'static [(&'static str, &'static str)] {
+    const HEIF: (&str, &str) = ("HEIF Image Extension", "9PMMSR1CGPWG");
+    match path.extension().unwrap_or_default().to_string_lossy().to_lowercase().as_str() {
+        "heic" | "heif" => &[HEIF, ("HEVC Video Extensions", "9NMZLZ57R3T7")],
+        "avif" => &[HEIF, ("AV1 Video Extension", "9MVZQVXJBQ9V")],
+        "jxl" => &[("JPEG XL Image Extension", "9MZPRTH5C0TB")],
+        "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" | "raf" => &[("Raw Image Extension", "9NCTDW2W1BH8")],
+        _ => &[],
+    }
+}
+
+pub fn windows_light() -> bool {
+    let (mut on, mut size) = (0u32, 4u32);
+    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut on as *mut _ as _), Some(&mut size)) };
+    read.is_ok() && on != 0
 }
 
 pub fn in_cloud(path: &Path) -> bool {
@@ -250,6 +327,33 @@ mod tests {
                 assert!(*old == a.join(name) && std::fs::read_to_string(new).unwrap() == name && old.exists() != moving, "{old:?} {new:?}");
             }
             assert_eq!((std::fs::read_to_string(b.join("1.jpg")).unwrap().as_str(), std::fs::read_dir(&b).unwrap().count()), ("чужой", count));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn renames_case_and_bundles_folders() {
+        let dir = std::env::temp_dir().join(format!("viewer-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        for name in ["a.jpg", "2.jpg"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        std::fs::write(dir.join("b").join("3.jpg"), "3").unwrap();
+        let pairs = [(dir.join("a.jpg"), dir.join("A.jpg")), (dir.join("2.jpg"), dir.join("a.JPG"))];
+        let (done, trouble) = transfer(&pairs[..1], true, 0);
+        assert_eq!((done.as_slice(), trouble), (&pairs[..1], None));
+        assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name() == "A.jpg"));
+        let (done, _) = transfer(&pairs[1..], true, 0);
+        assert!(done.len() == 1 && std::fs::read_to_string(dir.join("A.jpg")).unwrap() == "a.jpg" && std::fs::read_to_string(&done[0].1).unwrap() == "2.jpg", "{done:?}");
+        let paths = [dir.join("A.jpg"), dir.join("b").join("3.jpg")];
+        unsafe {
+            OleInitialize(None).unwrap();
+            let format = FORMATETC { cfFormat: 15, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let mut medium = bundle(&paths).unwrap().GetData(&format).unwrap();
+            assert_eq!(DragQueryFileW(HDROP(medium.u.hGlobal.0), u32::MAX, None), 2);
+            ReleaseStgMedium(&mut medium);
+            OleUninitialize();
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
