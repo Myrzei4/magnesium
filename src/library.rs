@@ -1,0 +1,618 @@
+use crate::lang::tr;
+use std::{
+    collections::HashMap,
+    fs, io,
+    io::Write,
+    os::windows::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
+use windows::{core::HSTRING, Win32::UI::Shell::StrCmpLogicalW};
+
+const INI: &str = ".picasa.ini";
+const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
+const EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif",
+    "avif", "jxl", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "ora",
+];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Date {
+    pub text: String,
+    pub taken: bool,
+}
+
+impl std::fmt::Display for Date {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self.when() {
+            Some(when) => write!(f, "{}{when}", if self.taken { tr("снято ") } else { tr("файл от ") }),
+            None => f.write_str("дата неизвестна"),
+        }
+    }
+}
+
+impl Date {
+    pub fn when(&self) -> Option<String> {
+        let t = |r: std::ops::Range<usize>| self.text.get(r);
+        if !crate::lang::russian() {
+            return Some(format!("{}-{}-{} {}", t(0..4)?, t(5..7)?, t(8..10)?, t(11..16)?));
+        }
+        Some(format!("{}.{}.{} {}", t(8..10)?, t(5..7)?, t(0..4)?, t(11..16)?))
+    }
+
+    fn within(&self, when: &When) -> bool {
+        let compare = |mask: &str| {
+            let known = std::iter::zip(self.text.bytes(), mask.bytes()).filter(|(_, m)| *m != b'?');
+            known.map(|(c, m)| c.cmp(&m)).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
+        };
+        let (after, before) = (compare(&when.from).is_ge(), compare(&when.to).is_le());
+        !self.text.is_empty() && if when.wraps { after || before } else { after && before }
+    }
+}
+
+#[derive(Debug)]
+pub struct When {
+    from: String,
+    to: String,
+    wraps: bool,
+}
+
+#[derive(Debug)]
+pub struct Term {
+    pub text: String,
+    pub when: Option<When>,
+}
+
+impl Term {
+    pub fn fits(&self, photo: &Photo) -> bool {
+        photo.key.contains(&self.text) || self.when.as_ref().is_some_and(|w| photo.date.as_ref().is_some_and(|d| d.within(w)))
+    }
+}
+
+type Parts = [Option<u32>; 3];
+
+const MONTHS: [[&str; 2]; 12] = [
+    ["январь", "января"], ["февраль", "февраля"], ["март", "марта"], ["апрель", "апреля"],
+    ["май", "мая"], ["июнь", "июня"], ["июль", "июля"], ["август", "августа"],
+    ["сентябрь", "сентября"], ["октябрь", "октября"], ["ноябрь", "ноября"], ["декабрь", "декабря"],
+];
+
+const MONTHS_EN: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+pub fn month_title(month: &str) -> String {
+    let names = if crate::lang::russian() { MONTHS.map(|m| m[0]) } else { MONTHS_EN };
+    let name = month.get(5..7).and_then(|m| names.get(m.parse::<usize>().ok()?.checked_sub(1)?));
+    let Some(name) = name else { return tr("Без даты").into() };
+    let first = name.chars().next().unwrap();
+    format!("{}{} {}", first.to_uppercase(), &name[first.len_utf8()..], &month[..4])
+}
+
+fn month(word: &str) -> Option<u32> {
+    let mut names = MONTHS.iter().zip(MONTHS_EN);
+    let i = names.position(|(m, en)| word.chars().count() >= 3 && (en.starts_with(word) || m.iter().any(|m| m.starts_with(word))))?;
+    Some(i as u32 + 1)
+}
+
+fn date_word(word: &str) -> Option<Parts> {
+    let word = word.trim_end_matches(',');
+    if let Some(m) = month(word) {
+        return Some([None, Some(m), None]);
+    }
+    let parts: Vec<&str> = word.trim_end_matches('.').split(['.', '-', '/']).collect();
+    if !parts.iter().all(|p| [1, 2, 4].contains(&p.len()) && p.bytes().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    let n: Vec<_> = parts.iter().map(|p| p.parse::<u32>().ok()).collect();
+    let years: Vec<bool> = parts.iter().map(|p| p.len() == 4).collect();
+    let [y, m, d] = match years[..] {
+        [true] => [n[0], None, None],
+        [false] => [None, None, n[0]],
+        [true, false] => [n[0], n[1], None],
+        [false, true] => [n[1], n[0], None],
+        [false, false] => [None, n[1], n[0]],
+        [true, false, false] => [n[0], n[1], n[2]],
+        [false, false, true] => [n[2], n[1], n[0]],
+        _ => return None,
+    };
+    let good = y.is_none_or(|y| (1900..2100).contains(&y)) && m.is_none_or(|m| (1..=12).contains(&m)) && d.is_none_or(|d| (1..=31).contains(&d));
+    good.then_some([y, m, d])
+}
+
+fn date_words(words: &[&str]) -> Option<Parts> {
+    let parts: Vec<Parts> = words.iter().map(|w| date_word(w)).collect::<Option<_>>()?;
+    let kinds: Vec<_> = parts.iter().map(|p| p.map(|v| v.is_some())).collect();
+    const Y: [bool; 3] = [true, false, false];
+    const M: [bool; 3] = [false, true, false];
+    const D: [bool; 3] = [false, false, true];
+    let known = kinds.len() == 1 || [&[D, M][..], &[M, D], &[M, Y], &[D, M, Y], &[M, D, Y]].contains(&&kinds[..]);
+    known.then(|| std::array::from_fn(|i| parts.iter().find_map(|p| p[i])))
+}
+
+fn mask([y, m, d]: Parts) -> String {
+    let part = |v: Option<u32>, width| v.map_or("?".repeat(width), |v| format!("{v:0width$}"));
+    format!("{}:{}:{}", part(y, 4), part(m, 2), part(d, 2))
+}
+
+fn between(mut a: Parts, mut b: Parts) -> Option<When> {
+    let (year_a, year_b) = (a[0], b[0]);
+    a[0] = year_a.or(year_b);
+    b[0] = year_b.or(year_a);
+    if a[0].is_none() || year_a.is_none() {
+        a[1] = a[1].or(b[1]);
+    }
+    let vague = |p: Parts| p[1].is_none() && (p[2].is_some() || p[0].is_none());
+    if vague(a) || vague(b) {
+        return None;
+    }
+    let edge = |p: Parts, m, d| (p[0], p[1].unwrap_or(m), p[2].unwrap_or(d));
+    let mut wraps = false;
+    if edge(a, 1, 1) > edge(b, 12, 31) {
+        match (year_a, year_b) {
+            (None, None) => wraps = true,
+            (None, Some(y)) => a[0] = Some(y - 1),
+            (Some(y), None) => b[0] = Some(y + 1),
+            _ => std::mem::swap(&mut a, &mut b),
+        }
+    }
+    Some(When { from: mask(a), to: mask(b), wraps })
+}
+
+pub fn terms(query: &str) -> Vec<Term> {
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut bits: Vec<(&str, usize)> = vec![];
+    for (i, word) in words.iter().enumerate() {
+        let hyphen = word.split_once('-').is_some_and(|(a, b)| {
+            let clear = |w: &str| w.contains('.') || month(w).is_some();
+            let year = |w: &str| w.len() == 4;
+            date_word(a).is_some() && date_word(b).is_some() && !b.contains('-')
+                && (clear(a) || clear(b) || (year(a) && year(b)) || words.get(i + 1).is_some_and(|w| month(w).is_some()))
+        });
+        let dash = |c: char| c == '–' || c == '—' || (c == '-' && (hyphen || *word == "-"));
+        for (n, bit) in word.split(dash).enumerate() {
+            if n > 0 {
+                bits.push(("–", i));
+            }
+            if !bit.is_empty() {
+                bits.push((bit, i));
+            }
+        }
+    }
+    let phrase = |from: usize, to: usize| date_words(&bits.get(from..to)?.iter().map(|b| b.0).collect::<Vec<_>>());
+    let mut out = vec![];
+    let mut done = 0;
+    for i in 0..bits.len() {
+        let left = (1..=3).rev().filter(|n| *n <= i).find_map(|n| Some((i - n, phrase(i - n, i)?)));
+        let right = (1..=3).rev().find_map(|n| Some((i + n, phrase(i + 1, i + 1 + n)?)));
+        let (Some((mut first, a)), Some((last, b))) = (left, right) else { continue };
+        let since = first > 0 && ["с", "со", "from"].contains(&bits[first - 1].0);
+        if bits[i].0 != "–" && !(["по", "to"].contains(&bits[i].0) && since) {
+            continue;
+        }
+        first -= since as usize;
+        let (first, last) = (bits[first].1, bits[last].1);
+        let Some(when) = between(a, b).filter(|_| first >= done) else { continue };
+        out.extend(single(&words, done..first));
+        out.push(Term { text: words[first..=last].join(" "), when: Some(when) });
+        done = last + 1;
+    }
+    out.extend(single(&words, done..words.len()));
+    out
+}
+
+fn single(words: &[&str], range: std::ops::Range<usize>) -> Vec<Term> {
+    let range_start = range.start;
+    let term = |i: usize| {
+        let near = |w: Option<&&str>| w.is_some_and(|w| month(w).is_some());
+        let day = near(words.get(i + 1)) || (i > range_start && near(words.get(i - 1)));
+        let parts = date_word(words[i]).filter(|p| day || p[0].is_some() || p[1].is_some());
+        Term { text: words[i].to_owned(), when: parts.map(|p| When { from: mask(p), to: mask(p), wraps: false }) }
+    };
+    range.map(term).collect()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Order {
+    Name,
+    OldFirst,
+    NewFirst,
+}
+
+impl Order {
+    pub fn compare(self, a: &Photo, b: &Photo) -> std::cmp::Ordering {
+        fn key(p: &Photo) -> Option<&str> {
+            Some(&p.date.as_ref()?.text)
+        }
+        let unread = a.date.is_none().cmp(&b.date.is_none());
+        match self {
+            Self::Name => std::cmp::Ordering::Equal,
+            Self::OldFirst => unread.then_with(|| key(a).cmp(&key(b))),
+            Self::NewFirst => unread.then_with(|| key(b).cmp(&key(a))),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Photo {
+    pub path: PathBuf,
+    pub key: String,
+    pub starred: bool,
+    pub turns: u8,
+    pub date: Option<Date>,
+    pub stamp: Stamp,
+}
+
+pub type Stamp = (u64, u64);
+
+pub struct Folder {
+    pub path: PathBuf,
+    pub photos: Vec<Photo>,
+}
+
+pub fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+}
+
+impl Folder {
+    pub fn arrange(&mut self, order: Order) {
+        let name = |p: &Photo| HSTRING::from(p.path.file_name().unwrap_or_default());
+        let mut keyed: Vec<_> = self.photos.drain(..).map(|p| (name(&p), p)).collect();
+        keyed.sort_by(|a, b| order.compare(&a.1, &b.1).then_with(|| unsafe { StrCmpLogicalW(&a.0, &b.0) }.cmp(&0)));
+        self.photos.extend(keyed.into_iter().map(|k| k.1));
+    }
+}
+
+pub fn scan(dir: &Path, found: &mut dyn FnMut(Folder) -> bool) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let Ok(entries) = fs::read_dir(dir) else { return true };
+    let (mut dirs, mut files) = (vec![], vec![]);
+    let mut stamps = std::collections::HashMap::new();
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        let path = entry.path();
+        let name = file_name(&path);
+        if name.starts_with(['.', '$']) {
+            continue;
+        }
+        if kind.is_dir() {
+            dirs.push(path);
+        } else if path
+            .extension()
+            .is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+        {
+            let stamp = entry.metadata().ok().filter(|m| !crate::files::cloud_only(m)).map(|m| (m.last_write_time(), m.file_size()));
+            stamps.insert(path.clone(), stamp.unwrap_or_default());
+            files.push(path);
+        }
+    }
+    sort_naturally(&mut dirs);
+    sort_naturally(&mut files);
+    if !files.is_empty() {
+        let marks = marks(&fs::read(dir.join(INI)).unwrap_or_default());
+        let photos = files
+            .into_iter()
+            .map(|path| {
+                let key = file_name(&path).to_lowercase();
+                let (starred, turns) = marks.get(&key).copied().unwrap_or_default();
+                let stamp = stamps.get(&path).copied().unwrap_or_default();
+                Photo { path, key, starred, turns, date: None, stamp }
+            })
+            .collect();
+        if !found(Folder { path: dir.to_owned(), photos }) {
+            return false;
+        }
+    }
+    dirs.iter().all(|d| scan(d, found))
+}
+
+fn sort_naturally(paths: &mut Vec<PathBuf>) {
+    let mut keyed: Vec<_> =
+        paths.drain(..).map(|p| (HSTRING::from(p.file_name().unwrap_or_default()), p)).collect();
+    keyed.sort_by(|a, b| unsafe { StrCmpLogicalW(&a.0, &b.0) }.cmp(&0));
+    paths.extend(keyed.into_iter().map(|k| k.1));
+}
+
+fn section(line: &str) -> Option<String> {
+    let line = line.trim_start_matches('\u{feff}').trim();
+    Some(line.strip_prefix('[')?.strip_suffix(']')?.to_lowercase())
+}
+
+fn star_value(line: &str) -> Option<bool> {
+    let (key, value) = line.split_once('=')?;
+    key.trim().eq_ignore_ascii_case("star").then(|| value.trim().eq_ignore_ascii_case("yes"))
+}
+
+fn turns_value(line: &str) -> Option<u8> {
+    let (key, value) = line.split_once('=')?;
+    let turns = value.trim().strip_prefix("rotate(")?.strip_suffix(')')?.trim().parse::<i32>().ok()?;
+    key.trim().eq_ignore_ascii_case("rotate").then_some(turns.rem_euclid(4) as u8)
+}
+
+fn marks(ini: &[u8]) -> HashMap<String, (bool, u8)> {
+    let (mut current, mut out) = (String::new(), HashMap::<_, (bool, u8)>::new());
+    for line in String::from_utf8_lossy(ini).lines() {
+        if let Some(name) = section(line) {
+            current = name;
+        } else if let Some(starred) = star_value(line) {
+            out.entry(current.clone()).or_default().0 = starred;
+        } else if let Some(turns) = turns_value(line) {
+            out.entry(current.clone()).or_default().1 = turns;
+        }
+    }
+    out
+}
+
+fn with_values(ini: &str, key: &str, values: &[(String, Option<String>)]) -> String {
+    let all: HashMap<String, &Option<String>> = values.iter().map(|(name, value)| (name.to_lowercase(), value)).collect();
+    let mut left = all.clone();
+    let (mut inside, mut out) = (false, String::new());
+    for line in ini.split_inclusive('\n') {
+        if let Some(s) = section(line) {
+            inside = all.contains_key(&s);
+            out += line;
+            if let Some(Some(value)) = left.remove(&s) {
+                if !line.ends_with('\n') {
+                    out += "\r\n";
+                }
+                out += &format!("{key}={value}\r\n");
+            }
+        } else if !(inside && line.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key))) {
+            out += line;
+        }
+    }
+    for (name, _) in values {
+        if let Some(Some(value)) = left.remove(&name.to_lowercase()) {
+            open_section(&mut out, name);
+            out += &format!("{key}={value}\r\n");
+        }
+    }
+    out
+}
+
+pub fn folder_order(a: &Path, b: &Path) -> std::cmp::Ordering {
+    let name = |n: &std::ffi::OsStr| HSTRING::from(n);
+    let differ = a.iter().zip(b.iter()).map(|(a, b)| unsafe { StrCmpLogicalW(&name(a), &name(b)) }.cmp(&0)).find(|o| o.is_ne());
+    differ.unwrap_or_else(|| a.iter().count().cmp(&b.iter().count()))
+}
+
+pub fn set_turns(photo: &Path, turns: u8) -> io::Result<()> {
+    set_values(photo.parent().unwrap_or(photo), "rotate", &[(file_name(photo), turns_text(turns))])
+}
+
+pub fn set_star(photo: &Path, on: bool) -> io::Result<()> {
+    set_values(photo.parent().unwrap_or(photo), "star", &[(file_name(photo), on.then(|| "yes".into()))])
+}
+
+pub fn turns_text(turns: u8) -> Option<String> {
+    (turns != 0).then(|| format!("rotate({turns})"))
+}
+
+pub fn set_values(dir: &Path, key: &str, values: &[(String, Option<String>)]) -> io::Result<()> {
+    // Перечитываем перед записью: файл могла изменить другая программа.
+    let old = read_ini(dir)?;
+    write_ini(dir, &old, &with_values(&old, key, values))
+}
+
+fn read_ini(dir: &Path) -> io::Result<String> {
+    match fs::read(dir.join(INI)) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, tr(".picasa.ini не в UTF-8, файл не изменён"))
+        }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn carry(files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+    let mut groups = std::collections::BTreeMap::<_, HashMap<String, String>>::new();
+    for (old, new) in files {
+        let dirs = (old.parent().unwrap_or(old), new.parent().unwrap_or(new));
+        groups.entry(dirs).or_default().insert(file_name(old).to_lowercase(), file_name(new));
+    }
+    for ((from, to), names) in groups {
+        let mut found = HashMap::<&str, String>::new();
+        let source = read_ini(from)?;
+        let mut current = None;
+        for line in source.lines() {
+            if let Some(name) = section(line) {
+                current = names.get(&name);
+            } else if let Some(name) = current.filter(|_| !line.trim().is_empty()) {
+                *found.entry(name).or_default() += &format!("{line}\r\n");
+            }
+        }
+        let taken: std::collections::HashSet<_> = names.values().map(|n| n.to_lowercase()).collect();
+        let old = read_ini(to)?;
+        let (mut new, mut skip) = (String::new(), false);
+        for line in old.split_inclusive('\n') {
+            skip = section(line).map_or(skip, |name| taken.contains(&name));
+            if !skip {
+                new += line;
+            }
+        }
+        let mut found: Vec<_> = found.into_iter().collect();
+        found.sort();
+        for (name, text) in found {
+            open_section(&mut new, name);
+            new += &text;
+        }
+        write_ini(to, &old, &new)?;
+    }
+    Ok(())
+}
+
+fn open_section(ini: &mut String, name: &str) {
+    if ini.is_empty() {
+        *ini += "[encoding]\r\nutf8=1\r\n";
+    } else if !ini.ends_with('\n') {
+        *ini += "\r\n";
+    }
+    *ini += &format!("[{name}]\r\n");
+}
+
+fn write_ini(dir: &Path, old: &str, new: &str) -> io::Result<()> {
+    if new == old {
+        return Ok(());
+    }
+    // Через временный файл: сбой посреди записи не испортит данные.
+    let tmp = dir.join(".picasa.ini.viewer-tmp");
+    let write = || {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .attributes(FILE_ATTRIBUTE_HIDDEN)
+            .open(&tmp)?;
+        file.write_all(new.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, dir.join(INI))
+    };
+    let _ = fs::remove_file(&tmp);
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_value(ini: &str, name: &str, key: &str, value: Option<&str>) -> String {
+        with_values(ini, key, &[(name.into(), value.map(Into::into))])
+    }
+
+    #[test]
+    fn marks_travel_with_files() {
+        let dir = std::env::temp_dir().join(format!("viewer-carry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let source = "[Folder]\r\nname=x\r\n[IMG_1.jpg]\r\nstar=yes\r\ncaption=Море\r\n[img_2.jpg]\r\nrotate=rotate(1)\r\n";
+        fs::write(a.join(INI), source).unwrap();
+        fs::write(b.join(INI), "[old.jpg]\r\nstar=yes\r\n[img_1 (2).jpg]\r\nrotate=rotate(3)\r\n").unwrap();
+        let files = [("img_1.jpg", "IMG_1 (2).jpg"), ("IMG_2.JPG", "IMG_2.JPG"), ("3.jpg", "3.jpg")];
+        carry(&files.map(|(old, new)| (a.join(old), b.join(new)))).unwrap();
+        let text = fs::read_to_string(b.join(INI)).unwrap();
+        assert_eq!(text, "[old.jpg]\r\nstar=yes\r\n[IMG_1 (2).jpg]\r\nstar=yes\r\ncaption=Море\r\n[IMG_2.JPG]\r\nrotate=rotate(1)\r\n");
+        assert_eq!(fs::read_to_string(a.join(INI)).unwrap(), source);
+        carry(&[(b.join("9.jpg"), dir.join("9.jpg"))]).unwrap();
+        assert!(!dir.join(INI).exists());
+        set_values(&b, "star", &[("old.jpg".into(), None), ("new.jpg".into(), Some("yes".into())), ("img_2.jpg".into(), Some("yes".into()))]).unwrap();
+        let marks = marks(&fs::read(b.join(INI)).unwrap());
+        assert_eq!((marks.get("old.jpg"), marks["new.jpg"], marks["img_2.jpg"]), (None, (true, 0), (true, 1)));
+        fs::remove_dir_all(&dir).unwrap();
+        let mut order = ["C:\\p\\b10", "C:\\p\\b2\\x", "C:\\p", "C:\\p\\b2"].map(PathBuf::from);
+        order.sort_by(|a, b| folder_order(a, b));
+        assert_eq!(order, ["C:\\p", "C:\\p\\b2", "C:\\p\\b2\\x", "C:\\p\\b10"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn dates_in_search() {
+        for (query, expected) in [
+            ("2019", "2019:??:??"),
+            ("июль 2019", "????:07:?? 2019:??:??"),
+            ("3 июля", "????:??:03 ????:07:??"),
+            ("мая", "????:05:??"),
+            ("07.2019", "2019:07:??"),
+            ("03.07.", "????:07:03"),
+            ("3.7.2019 2019-07-03 2019-07", "2019:07:03 2019:07:03 2019:07:??"),
+            ("3 img_2019 13.2019 32.01 1850 ма марина 2019- - по", "- - - - - - - - - -"),
+            ("2018-2020", "2018:??:??..2020:??:??"),
+            ("крым 2018 – 2020 img", "- 2018:??:??..2020:??:?? -"),
+            ("с 2018 по 2020", "2018:??:??..2020:??:??"),
+            ("2020—2018", "2018:??:??..2020:??:??"),
+            ("июнь-август", "????:06:??..????:08:??"),
+            ("июнь - август 2019", "2019:06:??..2019:08:??"),
+            ("декабрь-февраль", "????:12:??..????:02:?? через год"),
+            ("декабрь-февраль 2020", "2019:12:??..2020:02:??"),
+            ("декабрь 2019 – февраль", "2019:12:??..2020:02:??"),
+            ("3-15 июля 2019", "2019:07:03..2019:07:15"),
+            ("3 июля – 15 августа", "????:07:03..????:08:15"),
+            ("с 3 по 15 июля", "????:07:03..????:07:15"),
+            ("from 3 to 15 july", "????:07:03..????:07:15"),
+            ("july 3, 2019 – august", "2019:07:03..2019:08:??"),
+            ("03.07-15.08.2019", "2019:07:03..2019:08:15"),
+            ("03.2018-15.08.2019", "2018:03:??..2019:08:15"),
+            ("2019-07-03 – 2019-07-10", "2019:07:03..2019:07:10"),
+            ("с 3 июля 2018 по 2020 дача", "2018:07:03..2020:??:?? -"),
+            ("3 – 15", "- - -"),
+            ("img-2019 по 2020", "- - 2020:??:??"),
+        ] {
+            let show = |t: Term| match t.when {
+                None => "-".to_owned(),
+                Some(w) if w.from == w.to => w.from,
+                Some(w) => format!("{}..{}{}", w.from, w.to, if w.wraps { " через год" } else { "" }),
+            };
+            let found: Vec<_> = terms(query).into_iter().map(show).collect();
+            assert_eq!(found.join(" "), expected, "{query}");
+        }
+        assert_eq!((month_title("2019:07").as_str(), month_title("").as_str()), ("Июль 2019", "Без даты"));
+        assert_eq!(terms("2018-2020 дача")[0].text, "2018-2020");
+        let fits = |query: &str, date: &str| {
+            let date = Date { text: format!("{date} 10:00:00"), taken: true };
+            terms(query).iter().all(|t| date.within(t.when.as_ref().unwrap()))
+        };
+        for (query, date, expected) in [
+            ("2018-2020", "2018:01:01", true),
+            ("2018-2020", "2020:12:31", true),
+            ("2018-2020", "2021:01:01", false),
+            ("декабрь-февраль", "2015:01:20", true),
+            ("декабрь-февраль", "2015:03:01", false),
+            ("3 июля – 15 августа", "2011:07:02", false),
+            ("3 июля – 15 августа", "2011:08:15", true),
+            ("03.2018-15.08.2019", "2018:03:01", true),
+            ("03.2018-15.08.2019", "2019:08:16", false),
+            ("3 июля", "2019:07:03", true),
+            ("3 июля", "2019:08:03", false),
+        ] {
+            assert_eq!(fits(query, date), expected, "{query}, {date}");
+        }
+    }
+
+    #[test]
+    fn star_edit_keeps_everything_else() {
+        let ini = "[Folder]\r\nname=Море\r\n[a.JPG]\r\nrotate=rotate(1)\r\nstar=yes\r\n[b.jpg]\r\ncrop=1";
+        assert_eq!(marks(ini.as_bytes())["a.jpg"], (true, 1));
+        assert_eq!(marks(b"[a]\nrotate=rotate(-1)\n[b]\nrotate=x")["a"], (false, 3));
+        assert_eq!(with_value(ini, "a.jpg", "star", None), ini.replace("star=yes\r\n", ""));
+        assert_eq!(with_value(ini, "A.jpg", "star", Some("yes")).matches("star=yes").count(), 1);
+        let both = with_value(ini, "b.jpg", "star", Some("yes"));
+        assert_eq!(marks(both.as_bytes())["b.jpg"], (true, 0));
+        assert!(both.contains("crop=1") && both.contains("rotate=rotate(1)"));
+        let added = with_value(ini, "Фото.jpg", "star", Some("yes"));
+        assert!(added.starts_with(ini) && marks(added.as_bytes())["фото.jpg"].0);
+        assert_eq!(with_value("", "x.jpg", "star", None), "");
+    }
+
+    #[test]
+    fn disk_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("viewer-test-{}", std::process::id()));
+        fs::create_dir_all(dir.join("пусто")).unwrap();
+        for name in ["f10.jpg", "f2.jpg", "note.txt"] {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        let read = || {
+            let mut all = vec![];
+            scan(&dir, &mut |f| {
+                all.push(f);
+                true
+            });
+            assert_eq!(all.len(), 1);
+            all.remove(0).photos.iter().map(|p| (file_name(&p.path), p.starred)).collect::<Vec<_>>()
+        };
+        set_star(&dir.join("f2.jpg"), true).unwrap();
+        set_star(&dir.join("f10.jpg"), true).unwrap();
+        assert_eq!(read(), [("f2.jpg".into(), true), ("f10.jpg".into(), true)]);
+        set_star(&dir.join("f2.jpg"), false).unwrap();
+        assert_eq!(read(), [("f2.jpg".into(), false), ("f10.jpg".into(), true)]);
+        let ini = || marks(&fs::read(dir.join(INI)).unwrap());
+        set_turns(&dir.join("f10.jpg"), 3).unwrap();
+        assert_eq!(ini()["f10.jpg"], (true, 3));
+        set_turns(&dir.join("f10.jpg"), 0).unwrap();
+        assert_eq!(ini()["f10.jpg"], (true, 0));
+        fs::remove_file(dir.join(INI)).unwrap();
+        fs::write(dir.join(INI), b"[\xd4.jpg]\r\n").unwrap();
+        assert!(set_star(&dir.join("f2.jpg"), true).is_err());
+        assert_eq!(fs::read(dir.join(INI)).unwrap(), b"[\xd4.jpg]\r\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

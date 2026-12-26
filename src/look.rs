@@ -1,0 +1,183 @@
+use eframe::egui::{epaint::text::LayoutJob, *};
+
+pub const SIDEBAR: Color32 = Color32::from_rgb(15, 15, 16);
+pub const PAGE: Color32 = Color32::from_rgb(20, 20, 21);
+pub const CARD: Color32 = Color32::from_rgb(25, 25, 27);
+pub const RAISED: Color32 = Color32::from_rgb(35, 35, 37);
+const HOVER: Color32 = Color32::from_rgb(44, 44, 47);
+pub const HAIRLINE: Color32 = Color32::from_rgba_premultiplied(19, 19, 19, 20);
+pub const TEXT: Color32 = Color32::from_rgb(237, 237, 237);
+pub const SECONDARY: Color32 = Color32::from_rgb(161, 161, 166);
+pub const MUTED: Color32 = Color32::from_rgb(133, 133, 139);
+pub const WAX: Color32 = Color32::from_rgb(242, 179, 61);
+pub const DANGER: Color32 = Color32::from_rgb(236, 93, 97);
+
+pub const ROW: f32 = 32.0;
+
+pub mod icon {
+    pub const LEFT: &str = "\u{E777}";
+    pub const RIGHT: &str = "\u{E72C}";
+    pub const RESCAN: &str = "\u{E895}";
+    pub const SEARCH: &str = "\u{E721}";
+    pub const FOLDER: &str = "\u{E8B7}";
+    pub const LIBRARY: &str = "\u{E8B9}";
+    pub const STAR: &str = "\u{E734}";
+    pub const STARRED: &str = "\u{E735}";
+    pub const CLOSE: &str = "\u{E711}";
+    pub const CHECK: &str = "\u{E73E}";
+    pub const SLIDESHOW: &str = "\u{E786}";
+    pub const COPY: &str = "\u{E8C8}";
+    pub const DELETE: &str = "\u{E74D}";
+    pub const BACK: &str = "\u{E72B}";
+    pub const REVEAL: &str = "\u{EC50}";
+    pub const REPAIR: &str = "\u{E90F}";
+    pub const DRAW: &str = "\u{E70F}";
+    pub const BRUSH: &str = "\u{E76D}";
+    pub const ERASER: &str = "\u{E75C}";
+    pub const TEXT: &str = "\u{E8D2}";
+    pub const PIPETTE: &str = "\u{EF3C}";
+    pub const LAYERS: &str = "\u{E81E}";
+    pub const SHOWN: &str = "\u{E7B3}";
+    pub const HIDDEN: &str = "\u{ED1A}";
+    pub const ADD: &str = "\u{E710}";
+    pub const UP: &str = "\u{E74A}";
+    pub const DOWN: &str = "\u{E74B}";
+    pub const MERGE: &str = "\u{E896}";
+    pub const UNDO: &str = "\u{E7A7}";
+    pub const REDO: &str = "\u{E7A6}";
+    pub const INFO: &str = "\u{E946}";
+    pub const TIMELINE: &str = "\u{E787}";
+    pub const SETTINGS: &str = "\u{E713}";
+    pub const CROP: &str = "\u{E7A8}";
+    pub const COPY_TO: &str = "\u{F413}";
+    pub const MOVE_TO: &str = "\u{E8DE}";
+    pub const SORT: &str = "\u{E8CB}";
+}
+
+pub fn icons(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("icons".into()))
+}
+
+pub fn apply(ctx: &Context) {
+    let mut fonts = FontDefinitions::default();
+    let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or("C:\\Windows".into())).join("Fonts");
+    let mut load = |files: &[&str]| {
+        let (name, bytes) = files.iter().find_map(|f| Some((f.to_string(), std::fs::read(dir.join(f)).ok()?)))?;
+        fonts.font_data.insert(name.clone(), FontData::from_owned(bytes).into());
+        Some(name)
+    };
+    let (text, icons) = (load(&["segoeui.ttf"]), load(&["SegoeIcons.ttf", "segmdl2.ttf"]));
+    let standard = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
+    standard.splice(0..0, text);
+    let icons = icons.into_iter().chain(standard.clone()).collect();
+    fonts.families.insert(FontFamily::Name("icons".into()), icons);
+    ctx.set_fonts(fonts);
+
+    ctx.set_theme(Theme::Dark);
+    ctx.all_styles_mut(|s| {
+        for (style, size) in [(TextStyle::Body, 14.0), (TextStyle::Button, 14.0), (TextStyle::Small, 12.0)] {
+            s.text_styles.insert(style, FontId::proportional(size));
+        }
+        s.spacing.item_spacing = vec2(8.0, 8.0);
+        s.spacing.button_padding = vec2(12.0, 4.0);
+        s.spacing.interact_size.y = ROW;
+        s.spacing.menu_margin = Margin::same(4);
+        s.spacing.window_margin = Margin::same(8);
+        s.spacing.slider_width = 112.0;
+        s.animation_time = 0.15;
+
+        let v = &mut s.visuals;
+        v.panel_fill = PAGE;
+        (v.window_fill, v.window_stroke) = (CARD, Stroke::new(1.0_f32, HAIRLINE));
+        (v.window_corner_radius, v.menu_corner_radius) = (16.into(), 12.into());
+        v.extreme_bg_color = RAISED;
+        v.faint_bg_color = CARD;
+        v.weak_text_color = Some(MUTED);
+        v.error_fg_color = DANGER;
+        v.selection.bg_fill = WAX.gamma_multiply(0.3);
+        v.selection.stroke = Stroke::new(1.0_f32, TEXT);
+        let w = &mut v.widgets;
+        w.noninteractive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
+        w.noninteractive.fg_stroke.color = TEXT;
+        for (state, fill, line) in [
+            (&mut w.inactive, RAISED, Color32::TRANSPARENT),
+            (&mut w.hovered, HOVER, Color32::TRANSPARENT),
+            (&mut w.active, RAISED, SECONDARY),
+            (&mut w.open, HOVER, Color32::TRANSPARENT),
+        ] {
+            (state.bg_fill, state.weak_bg_fill) = (fill, fill);
+            state.bg_stroke = Stroke::new(1.0_f32, line);
+            state.fg_stroke = Stroke::new(1.0_f32, TEXT);
+            state.corner_radius = 8.into();
+            state.expansion = 0.0;
+        }
+        w.inactive.bg_fill = HOVER;
+    });
+}
+
+pub fn icon_button(ui: &mut Ui, icon: &str, name: &str, hint: &str) -> Response {
+    toggle(ui, icon, name, hint, false)
+}
+
+pub fn toggle(ui: &mut Ui, icon: &str, name: &str, hint: &str, on: bool) -> Response {
+    let text = RichText::new(icon).font(icons(16.0));
+    let button = Button::new(text).frame_when_inactive(on).min_size(Vec2::splat(ROW));
+    let response = ui.scope(|ui| {
+        ui.spacing_mut().button_padding = vec2(8.0, 4.0);
+        ui.visuals_mut().widgets.inactive.fg_stroke.color = if on { TEXT } else { SECONDARY };
+        ui.add(button)
+    });
+    let response = response.inner;
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    response.on_hover_text(if hint.is_empty() { name.to_owned() } else { format!("{name}, {hint}") })
+}
+
+pub fn button(ui: &mut Ui, icon: &str, name: &str) -> Response {
+    let mut job = LayoutJob::default();
+    let part = |font, color| TextFormat { font_id: font, color, valign: Align::Center, ..Default::default() };
+    job.append(icon, 0.0, part(icons(16.0), SECONDARY));
+    job.append(name, 8.0, part(FontId::proportional(14.0), TEXT));
+    let response = ui.add(Button::new(job).frame_when_inactive(false).min_size(vec2(0.0, ROW)));
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+    response
+}
+
+pub fn row(ui: &mut Ui, icon: &str, name: &str, meta: &str, indent: f32, selected: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, name));
+    let painter = ui.painter();
+    let line = if response.has_focus() { SECONDARY } else if selected { HAIRLINE } else { Color32::TRANSPARENT };
+    let fill = if selected { RAISED } else if response.hovered() { CARD } else { Color32::TRANSPARENT };
+    painter.rect(rect, 8.0, fill, Stroke::new(1.0_f32, line), StrokeKind::Inside);
+    let middle = rect.center().y;
+    let x = rect.left() + 8.0 + indent;
+    painter.text(pos2(x, middle), Align2::LEFT_CENTER, icon, icons(16.0), if selected { TEXT } else { MUTED });
+    let meta = painter.layout_no_wrap(meta.to_owned(), FontId::proportional(12.0), MUTED);
+    let end = rect.right() - 8.0 - meta.size().x;
+    painter.galley(pos2(end, middle - meta.size().y / 2.0), meta, MUTED);
+    let color = if selected { TEXT } else { SECONDARY };
+    let text = WidgetText::from(RichText::new(name).color(color));
+    let width = (end - 8.0 - (x + 24.0)).max(0.0);
+    let text = text.into_galley(ui, Some(TextWrapMode::Truncate), width, TextStyle::Body);
+    ui.painter().galley(pos2(x + 24.0, middle - text.size().y / 2.0), text, color);
+    response
+}
+
+pub fn window_icon() -> IconData {
+    const SIDE: i32 = 64;
+    let mut rgba = Vec::new();
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let inside = |m: i32| (m..SIDE - m).contains(&x) && (m + 6..SIDE - m - 6).contains(&y);
+            let hills = y > 22 + (x - 24).abs() || y > 28 + (x - 42).abs();
+            rgba.extend(match () {
+                _ if !inside(2) => [0; 4],
+                _ if !inside(8) => WAX.to_array(),
+                _ if !inside(12) => [0; 4],
+                _ if hills => [85, 85, 91, 255],
+                _ => TEXT.to_array(),
+            });
+        }
+    }
+    IconData { rgba, width: SIDE as u32, height: SIDE as u32 }
+}
