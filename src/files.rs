@@ -230,6 +230,12 @@ pub fn open(address: &str) -> Result<()> {
     if code > 32 { Ok(()) } else { Err(HRESULT::from_win32(code as u32).into()) }
 }
 
+pub fn show_licenses() -> std::result::Result<(), String> {
+    let path = std::env::temp_dir().join("Viewer licenses.txt");
+    std::fs::write(&path, include_bytes!("../LICENSES.txt")).map_err(|e| e.to_string())?;
+    open(&path.to_string_lossy()).map_err(|e| e.message())
+}
+
 pub fn addons(path: &Path) -> &'static [(&'static str, &'static str)] {
     const HEIF: (&str, &str) = ("HEIF Image Extension", "9PMMSR1CGPWG");
     match path.extension().unwrap_or_default().to_string_lossy().to_lowercase().as_str() {

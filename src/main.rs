@@ -987,41 +987,52 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| look::icon_button(ui, icon::CLOSE, tr("Закрыть"), "Esc").clicked()).inner
             });
             ui.add_space(4.0);
-            setting(ui, tr("Язык"), "", &mut |ui| {
-                if let Some(i) = look::choice(ui, tr("Язык"), lang::now(), lang::LANGS.iter().map(|l| l.1)) {
-                    lang::set(i);
-                    self.details = None;
-                    (self.error, self.info, self.report) = (None, None, String::new());
-                }
-            });
-            line(ui);
-            setting(ui, tr("Тема"), "", &mut |ui| {
-                self.theme = look::choice(ui, tr("Тема"), self.theme, THEMES.iter().map(|t| tr(t))).unwrap_or(self.theme);
-            });
-            line(ui);
-            setting(ui, tr("Папка с фото"), &self.root.display().to_string(), &mut |ui| {
-                if ui.add_enabled(self.picker.is_none(), Button::new(tr("Изменить")).min_size(vec2(0.0, look::ROW))).clicked() {
-                    self.pick_folder(tr("Папка с фото"), ui.ctx());
-                }
-            });
-            line(ui);
-            setting(ui, tr("Продвинутое редактирование"), tr("Слои, непрозрачность и файлы .ora для Krita. Когда выключено, рисование простое, как в Paint"), &mut |ui| {
-                look::switch(ui, &mut self.pen.advanced, tr("Продвинутое редактирование"));
-            });
-            line(ui);
-            let (about, action) = match self.setup.get_or_insert_with(setup::state) {
-                setup::State::Missing => (tr("Установить Viewer: ярлыки на рабочем столе и в меню «Пуск», «Открыть с помощью» в Проводнике").to_owned(), tr("Установить")),
-                setup::State::Other => (tr("Установлена другая версия Viewer").to_owned(), tr("Обновить")),
-                setup::State::Ready => (tr("Viewer установлен. Осталось выбрать его для .jpg и других фото в параметрах Windows").to_owned(), tr("Выбрать")),
-                setup::State::Failed(e) => (tf!("Не установлено: {}", e), tr("Установить")),
-            };
-            setting(ui, tr("Открывать фото двойным щелчком"), &about, &mut |ui| {
-                if ui.add(Button::new(action).min_size(vec2(0.0, look::ROW))).clicked() {
-                    self.setup = Some(match self.setup {
-                        Some(setup::State::Ready) => setup::choose_default().map_or_else(|e| setup::State::Failed(e.to_string()), |_| setup::State::Ready),
-                        _ => setup::run(),
-                    });
-                }
+            let room = ctx.available_rect().height() - 130.0;
+            ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+                setting(ui, tr("Язык"), "", &mut |ui| {
+                    if let Some(i) = look::choice(ui, tr("Язык"), lang::now(), lang::LANGS.iter().map(|l| l.1)) {
+                        lang::set(i);
+                        self.details = None;
+                        (self.error, self.info, self.report) = (None, None, String::new());
+                    }
+                });
+                line(ui);
+                setting(ui, tr("Тема"), "", &mut |ui| {
+                    self.theme = look::choice(ui, tr("Тема"), self.theme, THEMES.iter().map(|t| tr(t))).unwrap_or(self.theme);
+                });
+                line(ui);
+                setting(ui, tr("Папка с фото"), &self.root.display().to_string(), &mut |ui| {
+                    if ui.add_enabled(self.picker.is_none(), Button::new(tr("Изменить")).min_size(vec2(0.0, look::ROW))).clicked() {
+                        self.pick_folder(tr("Папка с фото"), ui.ctx());
+                    }
+                });
+                line(ui);
+                setting(ui, tr("Продвинутое редактирование"), tr("Слои, непрозрачность и файлы .ora для Krita. Когда выключено, рисование простое, как в Paint"), &mut |ui| {
+                    look::switch(ui, &mut self.pen.advanced, tr("Продвинутое редактирование"));
+                });
+                line(ui);
+                let (about, action) = match self.setup.get_or_insert_with(setup::state) {
+                    setup::State::Missing => (tr("Установить Viewer: ярлыки на рабочем столе и в меню «Пуск», «Открыть с помощью» в Проводнике").to_owned(), tr("Установить")),
+                    setup::State::Other => (tr("Установлена другая версия Viewer").to_owned(), tr("Обновить")),
+                    setup::State::Ready => (tr("Viewer установлен. Осталось выбрать его для .jpg и других фото в параметрах Windows").to_owned(), tr("Выбрать")),
+                    setup::State::Failed(e) => (tf!("Не установлено: {}", e), tr("Установить")),
+                };
+                setting(ui, tr("Открывать фото двойным щелчком"), &about, &mut |ui| {
+                    if ui.add(Button::new(action).min_size(vec2(0.0, look::ROW))).clicked() {
+                        self.setup = Some(match self.setup {
+                            Some(setup::State::Ready) => setup::choose_default().map_or_else(|e| setup::State::Failed(e.to_string()), |_| setup::State::Ready),
+                            _ => setup::run(),
+                        });
+                    }
+                });
+                line(ui);
+                setting(ui, tr("Лицензии"), tr("Открытые программы, которые помогли собрать Viewer"), &mut |ui| {
+                    if ui.add(Button::new(tr("Открыть")).min_size(vec2(0.0, look::ROW))).clicked() {
+                        if let Err(e) = files::show_licenses() {
+                            self.say(Err(tf!("Не открылось: {}", e)));
+                        }
+                    }
+                });
             });
             close.inner
         });
