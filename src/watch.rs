@@ -287,8 +287,8 @@ impl App {
                 continue;
             };
             let old = &mut photos[i];
-            changed |= (old.starred, old.turns, &old.albums) != (new.starred, new.turns, &new.albums);
-            (old.starred, old.turns, old.albums) = (new.starred, new.turns, new.albums);
+            changed |= (old.starred, old.turns, &old.albums, &old.caption) != (new.starred, new.turns, &new.albums, &new.caption);
+            (old.starred, old.turns, old.albums, old.caption) = (new.starred, new.turns, new.albums, new.caption);
             if old.stamp != new.stamp && new.stamp != (0, 0) {
                 if old.stamp != (0, 0) {
                     old.date = None;

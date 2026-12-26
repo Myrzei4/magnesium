@@ -1108,11 +1108,11 @@ impl App {
         let Some((f, p)) = place else { return };
         let photo = &mut self.folders[f].photos[p];
         let mut kept = Ok(());
-        if photo.turns != 0 {
-            kept = crate::library::set_turns(&new, 0);
+        if new != old {
+            kept = crate::library::carry(&[(old.to_owned(), new.clone())]);
         }
-        if photo.starred && new != old {
-            kept = kept.and(crate::library::set_star(&new, true));
+        if photo.turns != 0 {
+            kept = kept.and(crate::library::set_turns(&new, 0));
         }
         photo.turns = 0;
         photo.key = crate::file_name(&new).to_lowercase();

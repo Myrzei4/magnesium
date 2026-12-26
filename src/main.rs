@@ -219,6 +219,12 @@ struct Repair {
     lost: Vec<String>,
 }
 
+struct Draft {
+    path: PathBuf,
+    text: String,
+    inside: String,
+}
+
 type Rows = Vec<(&'static str, String)>;
 
 #[derive(Clone, Copy, PartialEq, Hash)]
@@ -273,8 +279,9 @@ struct App {
     store: Option<PathBuf>,
     unsaved: bool,
     details_open: bool,
-    details: Option<(PathBuf, Rows)>,
-    details_rx: Option<mpsc::Receiver<(PathBuf, Rows)>>,
+    details: Option<(PathBuf, Rows, String)>,
+    details_rx: Option<mpsc::Receiver<(PathBuf, Rows, String)>>,
+    caption: Option<Draft>,
     selected: usize,
     pending: Option<PathBuf>,
     alone: bool,
@@ -408,6 +415,7 @@ impl App {
             details_open: false,
             details: None,
             details_rx: None,
+            caption: None,
             selected: 0,
             alone: pending.is_some(),
             pending,
@@ -619,9 +627,10 @@ impl App {
         if self.folders[f].photos.iter().any(|x| x.path == copy) {
             return;
         }
+        let caption = self.folders[f].photos[p].caption.clone().filter(|c| library::set_caption(&copy, Some(c.clone())).is_ok());
         let keep = if was { Some(copy.clone()) } else { self.selected_path() };
         let key = file_name(&copy).to_lowercase();
-        self.folders[f].photos.insert(p + 1, library::Photo { path: copy, key, starred: false, turns, date, stamp: (0, 0), albums: vec![] });
+        self.folders[f].photos.insert(p + 1, library::Photo { path: copy, key, starred: false, turns, date, stamp: (0, 0), albums: vec![], caption });
         self.restack();
         self.select(keep);
         if was {
@@ -906,10 +915,14 @@ impl App {
         };
         self.show = Some(show);
         let list = self.list();
+        let path = self.path(list[self.selected]);
+        self.load_details(ctx, &path);
+        let caption = self.caption_of(list[self.selected]);
+        let text = if text.is_empty() { &caption } else { text };
         CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::BLACK)).show(ctx, |ui| {
             self.photo(ui, &list);
             let at = ui.max_rect().center_bottom() - vec2(0.0, 32.0);
-            let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(16.0), Color32::WHITE);
+            let galley = ui.painter().layout(text.to_owned(), FontId::proportional(16.0), Color32::WHITE, ui.max_rect().width() * 0.8);
             let rect = Align2::CENTER_BOTTOM.anchor_size(at, galley.size());
             if !text.is_empty() {
                 ui.painter().rect_filled(rect.expand2(vec2(10.0, 6.0)), 6.0, Color32::from_black_alpha(170));
@@ -1446,7 +1459,7 @@ impl App {
         Some(band.translate(origin.to_vec2()))
     }
 
-    fn details_panel(&mut self, ctx: &Context, list: &[(usize, usize)]) {
+    fn load_details(&mut self, ctx: &Context, path: &Path) {
         if let Some(rx) = self.details_rx.take() {
             match rx.try_recv() {
                 Ok(found) => self.details = Some(found),
@@ -1454,24 +1467,77 @@ impl App {
                 Err(mpsc::TryRecvError::Disconnected) => {}
             }
         }
-        let Some(&(f, p)) = list.get(self.selected).filter(|_| self.details_open) else { return };
-        let photo = &self.folders[f].photos[p];
-        let ready = self.details.as_ref().is_some_and(|d| d.0 == photo.path);
-        if !ready && self.details_rx.is_none() {
+        if self.details.as_ref().is_none_or(|d| d.0 != path) && self.details_rx.is_none() {
             let (tx, rx) = mpsc::channel();
             self.details_rx = Some(rx);
-            let (path, ctx) = (photo.path.clone(), ctx.clone());
+            let (path, ctx) = (path.to_owned(), ctx.clone());
             thread::spawn(move || {
-                let rows = image::details(&path);
-                let _ = tx.send((path, rows));
+                let (rows, caption) = (image::details(&path), image::caption(&path).unwrap_or_default());
+                let _ = tx.send((path, rows, caption));
                 ctx.request_repaint();
             });
         }
+    }
+
+    fn caption_of(&self, (f, p): (usize, usize)) -> String {
+        let photo = &self.folders[f].photos[p];
+        let inside = || self.details.as_ref().filter(|d| d.0 == photo.path).map(|d| d.2.clone());
+        photo.caption.clone().or_else(inside).unwrap_or_default()
+    }
+
+    fn save_caption(&mut self) {
+        let Some(draft) = self.caption.take() else { return };
+        let text = draft.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let own = (text != draft.inside).then_some(text);
+        if let Err(e) = library::set_caption(&draft.path, own.clone()) {
+            return self.say(Err(tf!("Подпись не сохранена: {}", e)));
+        }
+        if let Some(photo) = self.folders.iter_mut().flat_map(|f| &mut f.photos).find(|x| x.path == draft.path) {
+            photo.caption = own;
+        }
+    }
+
+    fn caption_field(&mut self, ui: &mut Ui, at: (usize, usize)) {
+        let path = self.path(at);
+        let Some(inside) = self.details.as_ref().filter(|d| d.0 == path).map(|d| d.2.clone()) else { return };
+        let mut text = self.caption.as_ref().map_or_else(|| self.caption_of(at), |d| d.text.clone());
+        ui.add_space(12.0);
+        let field = TextEdit::multiline(&mut text).id(Id::new("caption text")).return_key(None).desired_rows(1).margin(vec2(10.0, 7.0));
+        let field = ui.add(field.hint_text(tr("Добавить подпись")).desired_width(f32::INFINITY));
+        field.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, tr("Подпись")));
+        if field.changed() {
+            self.caption = Some(Draft { path, text, inside });
+        }
+        let ours = field.has_focus() || field.lost_focus();
+        let (done, cancel) = ui.input_mut(|i| {
+            let mut key = |k| ours && i.consume_key(Modifiers::NONE, k);
+            (key(Key::Enter), key(Key::Escape))
+        });
+        if done || cancel {
+            field.surrender_focus();
+        }
+        if cancel {
+            self.caption = None;
+        } else if done || field.lost_focus() {
+            self.save_caption();
+        }
+    }
+
+    fn details_panel(&mut self, ctx: &Context, list: &[(usize, usize)]) {
+        let now = list.get(self.selected).map(|&at| self.path(at));
+        if self.caption.as_ref().is_some_and(|d| !self.details_open || Some(&d.path) != now.as_ref()) {
+            self.save_caption();
+        }
+        if let Some(path) = now.filter(|_| self.details_open || self.viewing) {
+            self.load_details(ctx, &path);
+        }
+        let Some(&(f, p)) = list.get(self.selected).filter(|_| self.details_open) else { return };
+        let photo = &self.folders[f].photos[p];
         let mut rows: Rows = vec![];
         if let Some((when, date)) = photo.date.as_ref().and_then(|d| Some((d.when()?, d))) {
             rows.push((if date.taken { tr("Снято") } else { tr("Файл изменён, даты съёмки нет") }, when));
         }
-        if let Some((_, found)) = self.details.as_ref().filter(|_| ready) {
+        if let Some((_, found, _)) = self.details.as_ref().filter(|d| d.0 == photo.path) {
             rows.extend(found.iter().cloned());
         }
         rows.push((tr("Папка"), self.folders[f].path.display().to_string()));
@@ -1488,6 +1554,7 @@ impl App {
             ScrollArea::vertical().show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.add(Label::new(name).wrap());
+                self.caption_field(ui, (f, p));
                 for (title, value) in rows {
                     ui.add_space(12.0);
                     ui.label(RichText::new(title).small().color(look::muted()));
@@ -1884,6 +1951,12 @@ impl App {
             }
             self.selected = self.selected.min(list.len() - 1);
             TopBottomPanel::bottom("strip").exact_height(88.0).frame(frame.inner_margin(Margin { top: 6, ..Default::default() })).show_separator_line(false).show(ctx, |ui| self.filmstrip(ui, &list));
+            let caption = self.caption_of(list[self.selected]);
+            if !caption.is_empty() {
+                TopBottomPanel::bottom("caption").exact_height(32.0).frame(frame).show_separator_line(false).show(ctx, |ui| {
+                    ui.centered_and_justified(|ui| ui.add(Label::new(RichText::new(caption).color(look::secondary())).truncate()));
+                });
+            }
             let area = CentralPanel::default().frame(frame).show(ctx, |ui| {
                 let area = ui.max_rect();
                 self.photo(ui, &list);
@@ -1945,6 +2018,10 @@ impl eframe::App for App {
 
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
         [0.0; 4]
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.save_caption();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -2885,6 +2962,39 @@ mod tests {
         }
         let saved = image::full(&app.selected_path().unwrap(), 0, None).unwrap();
         assert_eq!((saved[(150, 100)], saved[(20, 20)]), (Color32::from_rgb(53, 48, 58), photo[(20, 20)]));
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
+    fn caption_is_typed_and_kept() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("caption", &["1.jpg", "2.jpg"], &ctx);
+        app.details_open = true;
+        let ready = |app: &mut App, time| while !labels(app, &ctx, time).iter().any(|l| l == "Подпись") {
+            thread::sleep(std::time::Duration::from_millis(5));
+        };
+        ready(&mut app, 0.5);
+        press(&mut app, &ctx, 1.0, "Подпись");
+        step(&mut app, &ctx, 1.2, vec![Event::Text("Дом  у реки".into())]);
+        step(&mut app, &ctx, 1.3, key(Key::Enter, Modifiers::NONE));
+        assert_eq!((app.caption_of((0, 0)).as_str(), app.viewing, app.caption.is_none()), ("Дом у реки", false, true));
+        step(&mut app, &ctx, 1.4, key(Key::Enter, Modifiers::NONE));
+        assert!(app.viewing);
+        press(&mut app, &ctx, 2.0, "Подпись");
+        step(&mut app, &ctx, 2.2, vec![Event::Text(" лишнее".into())]);
+        step(&mut app, &ctx, 2.3, key(Key::Escape, Modifiers::NONE));
+        assert_eq!((app.viewing, app.caption_of((0, 0)).as_str(), app.caption.as_ref().map(|c| c.text.clone())), (true, "Дом у реки", None));
+        press(&mut app, &ctx, 3.0, "Подпись");
+        step(&mut app, &ctx, 3.2, vec![Event::Text("!".into())]);
+        app.selected = 1;
+        step(&mut app, &ctx, 3.3, vec![]);
+        app.rescan(&ctx);
+        while app.scan.is_some() {
+            step(&mut app, &ctx, 4.0, vec![]);
+        }
+        let caption = app.caption_of((0, 0));
+        assert!(caption.contains('!') && caption.contains("реки") && app.caption_of((0, 1)).is_empty(), "{caption}");
         drop(app);
         clean_up(&dir);
     }

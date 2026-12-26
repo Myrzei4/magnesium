@@ -12,6 +12,7 @@ use windows::{
                 StructuredStorage::{PROPBAG2, PROPVARIANT},
                 *,
             },
+            Variant::VT_LPSTR,
             Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
         },
         UI::{ColorSystem::GetICMProfileW, Shell::*},
@@ -313,6 +314,9 @@ unsafe fn copy_details(wic: &IWICImagingFactory, source: &Path, frame: &IWICBitm
     let decoder = wic.CreateDecoderFromFilename(&HSTRING::from(source), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
     let reader = decoder.GetFrame(0)?.GetMetadataQueryReader()?;
     let writer = frame.GetMetadataQueryWriter()?;
+    if let Some(text) = caption_in(&reader).filter(|_| with_place) {
+        let _ = writer.SetMetadataByName(w!("System.Title"), &PROPVARIANT::from(&text[..]));
+    }
     let main = [271, 272, 315, 33432].map(|t| ("", t));
     let exif = [33434, 33437, 34850, 34855, 36867, 36868, 37380, 37385, 37386, 41989, 42036].map(|t| ("/exif", t));
     let place = [0, 1, 2, 3, 4, 5, 6, 7, 29].map(|t| ("/gps", t));
@@ -384,6 +388,31 @@ pub fn details(path: &Path) -> Vec<(&'static str, String)> {
         out.push((tr("Файл"), format!("{kind}, {}", file_size(file.len()))));
     }
     out
+}
+
+pub fn caption(path: &Path) -> Option<String> {
+    if std::fs::metadata(path).as_ref().is_ok_and(crate::files::cloud_only) {
+        return None;
+    }
+    unsafe {
+        let decoder = Decoder::new().ok()?.wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        caption_in(&decoder.GetFrame(0).ok()?.GetMetadataQueryReader().ok()?)
+    }
+}
+
+unsafe fn caption_in(reader: &IWICMetadataQueryReader) -> Option<String> {
+    let names = [
+        w!("/app13/irb/8bimiptc/iptc/{str=Caption}"), w!("/ifd/iptc/{str=Caption}"), w!("/ifd/irb/8bimiptc/iptc/{str=Caption}"),
+        w!("/xmp/dc:description/x-default"), w!("/ifd/xmp/dc:description/x-default"), w!("/xmp/dc:title/x-default"), w!("/ifd/xmp/dc:title/x-default"),
+    ];
+    names.into_iter().find_map(|name| {
+        let mut value = PROPVARIANT::default();
+        reader.GetMetadataByName(name, &mut value).ok()?;
+        let inner = &value.Anonymous.Anonymous;
+        let bytes = (inner.vt == VT_LPSTR && !inner.Anonymous.pszVal.is_null()).then(|| inner.Anonymous.pszVal.as_bytes().to_vec());
+        let text = bytes.and_then(|b| String::from_utf8(b).ok()).or_else(|| Some(BSTR::try_from(&value).ok()?.to_string()))?;
+        Some(text.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty())
+    })
 }
 
 pub fn file_size(bytes: u64) -> String {
@@ -618,6 +647,40 @@ mod tests {
         assert_eq!(show("plain.jpg").len(), 2, "без EXIF только размер и файл");
         assert!(show("нет.jpg").is_empty());
         assert_eq!((exposure(2.5), exposure(0.5), exposure(1.0 / 4000.0)), ("2,5 с".into(), "0,5 с".into(), "1/4000 с".into()));
+    }
+
+    #[test]
+    fn captions_in_photos() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let plain = std::fs::read(data.join("plain.jpg")).unwrap();
+        let file = std::env::temp_dir().join(format!("viewer-caption-{}.jpg", std::process::id()));
+        let with = |marker: u8, body: &[u8]| {
+            let size = (body.len() as u16 + 2).to_be_bytes();
+            std::fs::write(&file, [&plain[..2], &[0xff, marker], &size, body, &plain[2..]].concat()).unwrap();
+            caption(&file)
+        };
+        let iptc = |text: &[u8], utf8: bool| {
+            let mut records = if utf8 { b"\x1c\x01\x5a\x00\x03\x1b%G".to_vec() } else { vec![] };
+            records.extend([&[0x1c, 2, 120], &(text.len() as u16).to_be_bytes()[..], text].concat());
+            let mut body = [&b"Photoshop 3.0\0"[..], b"8BIM\x04\x04\0\0", &(records.len() as u32).to_be_bytes(), &records].concat();
+            body.extend(vec![0; records.len() % 2]);
+            body
+        };
+        assert_eq!(with(0xed, &iptc("Море, 2010".as_bytes(), true)).as_deref(), Some("Море, 2010"));
+        assert_eq!(with(0xed, &iptc("Закат\r\nв Ялте".as_bytes(), false)).as_deref(), Some("Закат в Ялте"));
+        assert_eq!(with(0xed, &iptc(b"Lake", false)).as_deref(), Some("Lake"));
+        let photo = Decoder::new().unwrap().load(&file, 64).unwrap();
+        let saved = std::env::temp_dir().join(format!("viewer-caption-{}-2.jpg", std::process::id()));
+        with(0xed, &iptc("Море".as_bytes(), true));
+        std::fs::write(&saved, encode(&photo, true, &file).unwrap()).unwrap();
+        assert_eq!(caption(&saved).as_deref(), Some("Море"), "подпись остаётся в изменённом фото");
+        std::fs::write(&saved, encode_small(&photo, &file).unwrap()).unwrap();
+        assert_eq!(caption(&saved), None);
+        let xmp = "http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:description><rdf:Alt><rdf:li xml:lang='x-default'>Дом у реки</rdf:li></rdf:Alt></dc:description></rdf:Description></rdf:RDF></x:xmpmeta>";
+        assert_eq!(with(0xe1, xmp.as_bytes()).as_deref(), Some("Дом у реки"));
+        assert_eq!((caption(&data.join("plain.jpg")), caption(&data.join("p3.png"))), (None, None));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_file(&saved).unwrap();
     }
 
     #[test]

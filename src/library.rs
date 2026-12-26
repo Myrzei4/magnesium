@@ -265,6 +265,7 @@ pub struct Photo {
     pub date: Option<Date>,
     pub stamp: Stamp,
     pub albums: Vec<String>,
+    pub caption: Option<String>,
 }
 
 pub type Stamp = (u64, u64);
@@ -326,6 +327,7 @@ pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
     let ini = if files.is_empty() { String::new() } else { own_marks(dir) };
     let marks = marks(ini.as_bytes());
     let (mut members, names) = albums(&ini);
+    let mut captions = captions(&ini);
     let photos = files
         .into_iter()
         .map(|path| {
@@ -333,7 +335,8 @@ pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
             let (starred, turns) = marks.get(&key).copied().unwrap_or_default();
             let stamp = stamps.get(&path).copied().unwrap_or_default();
             let albums = members.remove(&key).unwrap_or_default();
-            Photo { path, key, starred, turns, date: None, stamp, albums }
+            let caption = captions.remove(&key);
+            Photo { path, key, starred, turns, date: None, stamp, albums, caption }
         })
         .collect();
     Some((Folder { path: dir.to_owned(), photos, albums: names }, dirs))
@@ -374,6 +377,22 @@ fn marks(ini: &[u8]) -> HashMap<String, (bool, u8)> {
         }
     }
     out
+}
+
+fn captions(ini: &str) -> HashMap<String, String> {
+    let (mut current, mut out) = (String::new(), HashMap::new());
+    for line in ini.lines() {
+        if let Some(name) = section(line) {
+            current = name;
+        } else if let Some((_, text)) = line.split_once('=').filter(|(key, _)| key.trim().eq_ignore_ascii_case("caption")) {
+            out.insert(current.clone(), text.trim().to_owned());
+        }
+    }
+    out
+}
+
+pub fn set_caption(photo: &Path, text: Option<String>) -> io::Result<()> {
+    set_values(photo.parent().unwrap_or(photo), "caption", &[(file_name(photo), text)])
 }
 
 fn albums(ini: &str) -> (HashMap<String, Vec<String>>, Vec<(String, String)>) {
@@ -447,6 +466,7 @@ pub fn set_turns(photo: &Path, turns: u8) -> io::Result<()> {
     set_values(photo.parent().unwrap_or(photo), "rotate", &[(file_name(photo), turns_text(turns))])
 }
 
+#[cfg(test)]
 pub fn set_star(photo: &Path, on: bool) -> io::Result<()> {
     set_values(photo.parent().unwrap_or(photo), "star", &[(file_name(photo), on.then(|| "yes".into()))])
 }
