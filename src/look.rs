@@ -51,6 +51,7 @@ pub mod icon {
     pub const CROP: &str = "\u{E7A8}";
     pub const COPY_TO: &str = "\u{F413}";
     pub const MOVE_TO: &str = "\u{E8DE}";
+    pub const TWINS: &str = "\u{F5ED}";
     pub const SORT: &str = "\u{E8CB}";
 }
 

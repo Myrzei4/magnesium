@@ -48,6 +48,15 @@ impl Decoder {
         self.shell_thumbnail(path, side).or_else(|e| if crate::ora::is_ora(path) { small() } else { Err(e) }).or_else(|_| self.load(path, side))
     }
 
+    pub fn size(&self, path: &Path) -> Result<[u32; 2]> {
+        let (mut w, mut h) = (0, 0);
+        unsafe {
+            let file = self.wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+            file.GetFrame(0)?.GetSize(&mut w, &mut h)?;
+        }
+        Ok([w, h])
+    }
+
     fn shell_thumbnail(&self, path: &Path, side: u32) -> Result<ColorImage> {
         unsafe {
             let item: IShellItemImageFactory =
@@ -363,16 +372,19 @@ pub fn details(path: &Path) -> Vec<(&'static str, String)> {
     }
     if let Ok(file) = file {
         let kind = path.extension().unwrap_or_default().to_string_lossy().to_uppercase();
-        let size = match file.len() as f64 / 1024.0 {
-            kb if kb < 1000.0 => tf!("{} КБ", kb.ceil()),
-            kb => tf!("{} МБ", number(kb / 1024.0)),
-        };
-        out.push((tr("Файл"), format!("{kind}, {size}")));
+        out.push((tr("Файл"), format!("{kind}, {}", file_size(file.len()))));
     }
     out
 }
 
-fn number(x: f64) -> String {
+pub fn file_size(bytes: u64) -> String {
+    match bytes as f64 / 1024.0 {
+        kb if kb < 1000.0 => tf!("{} КБ", kb.ceil()),
+        kb => tf!("{} МБ", number(kb / 1024.0)),
+    }
+}
+
+pub fn number(x: f64) -> String {
     let x = (x * 10.0).round() / 10.0;
     if crate::lang::russian() { x.to_string().replace('.', ",") } else { x.to_string() }
 }

@@ -240,6 +240,18 @@ const EN: &[(&str, &str)] = &[
     ("Файл .ora рядом: продолжить позже или открыть в Krita. Внутри и фото без рисунка", "An .ora file: continue later or open in Krita. Also holds the photo without the drawing"),
     ("Не сохранять", "Don't save"),
     ("Рисовать дальше", "Keep drawing"),
+    ("Файлы изменились, нажмите F5", "The files have changed, press F5"),
+    ("От каждого набора одинаковых файлов один остаётся", "One of each set of identical files stays"),
+    ("{} Мп, {}", "{} MP, {}"),
+    ("Дубликаты", "Duplicates"),
+    ("Одинаковые файлы и похожие снимки из всех папок", "Identical files and similar photos from all folders"),
+    ("Одинаковые файлы", "Identical files"),
+    ("Похожие снимки", "Similar photos"),
+    ("Выбрать лишние копии", "Select extra copies"),
+    ("Выберет одинаковые файлы, кроме одного из каждого набора. Похожие снимки не трогает", "Selects identical files except one of each set. Similar photos are left alone"),
+    ("Сравниваю фото: {} из {}", "Comparing photos: {} of {}"),
+    ("Ищу одинаковые и похожие снимки…", "Looking for identical and similar photos…"),
+    ("Одинаковых и похожих снимков нет.", "No identical or similar photos."),
     ("Скопировано фото: {}. Вставьте их через Ctrl+V", "Photos copied: {}. Paste them with Ctrl+V"),
     ("Куда переместить фото", "Where to move the photos"),
     ("Куда скопировать фото", "Where to copy the photos"),
@@ -339,7 +351,7 @@ mod tests {
         let mut used = vec![];
         for (file, code) in [
             ("main", include_str!("main.rs")), ("sketch", include_str!("sketch.rs")), ("image", include_str!("image.rs")), ("files", include_str!("files.rs")),
-            ("repair", include_str!("repair.rs")), ("library", include_str!("library.rs")), ("edit", include_str!("edit.rs")), ("group", include_str!("group.rs")), ("ora", include_str!("ora.rs")), ("look", include_str!("look.rs")),
+            ("repair", include_str!("repair.rs")), ("library", include_str!("library.rs")), ("edit", include_str!("edit.rs")), ("group", include_str!("group.rs")), ("twins", include_str!("twins.rs")), ("ora", include_str!("ora.rs")), ("look", include_str!("look.rs")),
             ("timeline", include_str!("timeline.rs")), ("progressive", include_str!("repair/progressive.rs")),
         ] {
             let code = code.split("#[cfg(test)]\nmod").next().unwrap().split("#[cfg(test)]\npub mod").next().unwrap();

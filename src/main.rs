@@ -10,6 +10,7 @@ mod library;
 mod repair;
 mod sketch;
 mod timeline;
+mod twins;
 
 use crate::lang::{tr, tf};
 use eframe::egui::{self, *};
@@ -189,6 +190,7 @@ enum Place {
     Folder(usize),
     Starred,
     Timeline,
+    Twins,
 }
 
 struct App {
@@ -206,6 +208,7 @@ struct App {
     place: Place,
     timeline: Vec<(usize, usize)>,
     months: Vec<(usize, String)>,
+    twins: twins::Twins,
     stale: bool,
     stacked: f64,
     jump: Option<f32>,
@@ -309,6 +312,7 @@ impl App {
             place: Place::Folder(0),
             timeline: vec![],
             months: vec![],
+            twins: Default::default(),
             stale: false,
             stacked: 0.0,
             jump: None,
@@ -362,9 +366,10 @@ impl App {
         self.dates = None;
         self.images.cache.clear();
         self.monitor = None;
-        if self.place != Place::Timeline {
+        if !matches!(self.place, Place::Timeline | Place::Twins) {
             self.place = Place::Folder(0);
         }
+        self.forget_twins();
         self.selected = 0;
         self.viewing = false;
         self.error = None;
@@ -544,7 +549,7 @@ impl App {
                 .collect(),
             Place::Folder(f) if f < self.folders.len() => return all(f).collect(),
             Place::Folder(_) => return vec![],
-            Place::Timeline => return self.timeline.clone(),
+            Place::Timeline | Place::Twins => return self.timeline.clone(),
             Place::Starred => (0..self.folders.len()).flat_map(all).filter(|&(f, p)| self.folders[f].photos[p].starred).collect(),
         };
         if self.order != Order::Name {
@@ -563,6 +568,11 @@ impl App {
 
     fn restack(&mut self) {
         self.stale = false;
+        if self.place == Place::Twins {
+            let (list, starts) = self.twin_sections();
+            let name = |same| if same { "=" } else { "~" };
+            (self.timeline, self.months) = (list, starts.into_iter().map(|(i, same)| (i, name(same).to_owned())).collect());
+        }
         if self.place != Place::Timeline {
             return;
         }
@@ -619,6 +629,9 @@ impl App {
 
     fn show_place(&mut self, place: Place) {
         self.place = place;
+        if place == Place::Twins {
+            self.want_twins();
+        }
         self.drop_group();
         self.restack();
         self.query.clear();
@@ -1108,6 +1121,10 @@ impl App {
         if row(ui, icon::STAR, tr("Со звёздочкой"), &stars.to_string(), 0.0, starred).clicked() {
             self.show_place(Place::Starred);
         }
+        let twins = row(ui, icon::TWINS, tr("Дубликаты"), "", 0.0, self.on_twins());
+        if twins.on_hover_text(tr("Одинаковые файлы и похожие снимки из всех папок")).clicked() {
+            self.show_place(Place::Twins);
+        }
         ui.add_space(16.0);
         ui.horizontal(|ui| {
             ui.set_height(16.0);
@@ -1200,13 +1217,21 @@ impl App {
             painter.circle_filled(star_rect.center(), 12.0, Color32::from_black_alpha(150));
             painter.text(star_rect.center(), Align2::CENTER_CENTER, glyph, look::icons(14.0), color);
         }
+        let twin = if self.on_twins() && !self.viewing { self.twin_label(&path) } else { None };
+        if let Some(text) = &twin {
+            let text = painter.layout_no_wrap(text.clone(), FontId::proportional(12.0), look::TEXT);
+            let plate = Rect::from_min_size(place.left_bottom() + vec2(4.0, -24.0), text.size() + vec2(12.0, 4.0));
+            painter.rect_filled(plate, 4.0, Color32::from_black_alpha(170));
+            painter.galley(plate.min + vec2(6.0, 2.0), text, look::TEXT);
+        }
+        let name = if twin.is_some() { path.to_string_lossy().into_owned() } else { name };
         let out = (response.clicked(), response.double_clicked(), star.clicked(), check.is_some_and(|c| c.clicked()));
         response.on_hover_text(name);
         out
     }
 
     fn layout(&self, count: usize, columns: usize) -> Shelf {
-        if self.on_timeline() {
+        if self.on_timeline() || self.on_twins() {
             Shelf::new(self.months.iter().map(|m| m.0), count, columns, self.tile, HEAD)
         } else {
             Shelf::new([0].into_iter(), count, columns, self.tile, 0.0)
@@ -1216,6 +1241,8 @@ impl App {
     fn month_name(&self, section: usize) -> String {
         match self.months[section].1.as_str() {
             "?" => tr("Дата ещё не прочитана").into(),
+            "=" => tr("Одинаковые файлы").into(),
+            "~" => tr("Похожие снимки").into(),
             month => library::month_title(month),
         }
     }
@@ -1312,7 +1339,7 @@ impl App {
             if let Some(band) = band {
                 ui.painter().rect(band, 2.0, look::WAX.gamma_multiply(0.15), Stroke::new(1.0_f32, look::WAX), StrokeKind::Inside);
             }
-            for section in shown.filter(|_| months) {
+            for section in shown.filter(|_| head > 0.0) {
                 let y = layout.top(section).max(view.min.y.min(layout.top(section + 1) - head));
                 let rect = Rect::from_min_size(origin + vec2(0.0, y), vec2(ui.available_width(), head));
                 let painter = ui.painter();
@@ -1671,6 +1698,7 @@ impl App {
             _ => {}
         }
         self.refresh_timeline(ctx);
+        self.run_twins(ctx);
         if self.run_show(ctx) || self.run_sketch(ctx) || self.run_edit(ctx) {
             return;
         }
@@ -1791,6 +1819,13 @@ impl App {
                         }
                     }
                 }
+                if self.on_twins() && !self.viewing && !self.extras(&list).is_empty() {
+                    gap(ui);
+                    let hint = tr("Выберет одинаковые файлы, кроме одного из каждого набора. Похожие снимки не трогает");
+                    if button(ui, icon::TWINS, tr("Выбрать лишние копии")).on_hover_text(hint).clicked() {
+                        self.pick_extras(&list);
+                    }
+                }
                 gap(ui);
                 if let Some(job) = &self.transfer {
                     ui.spinner();
@@ -1835,6 +1870,11 @@ impl App {
                         ui.label(RichText::new(tf!("Читаю даты, осталось: {}", left)).color(look::SECONDARY));
                         ui.spinner();
                     }
+                    if let Some((done, total)) = self.twins_progress().filter(|_| self.on_twins()) {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new(tf!("Сравниваю фото: {} из {}", done, total)).color(look::SECONDARY));
+                        ui.spinner();
+                    }
                     if self.scan.is_some() {
                         ui.add_space(12.0);
                         ui.label(RichText::new(tf!("Ищу фото, папок: {}", self.folders.len())).color(look::SECONDARY));
@@ -1855,6 +1895,8 @@ impl App {
                         (true, _) => tr("Ищу фотографии…"),
                         _ if self.dates.is_some() && self.searching_dates() => tr("Читаю даты съёмки…"),
                         _ if self.searching() => tr("Ничего не найдено. Поиск идёт по именам файлов и папок и по дате съёмки."),
+                        (_, Place::Twins) if self.twins_pending() => tr("Ищу одинаковые и похожие снимки…"),
+                        (_, Place::Twins) => tr("Одинаковых и похожих снимков нет."),
                         (_, Place::Starred) => tr("Пока нет фото со звёздочкой. Выберите фото и нажмите пробел."),
                         _ => tr("Здесь нет фотографий. Выберите другую папку."),
                     };
@@ -2333,6 +2375,53 @@ mod tests {
         let all = labels(&mut app, &ctx, 4.3);
         assert!(all.iter().any(|l| l == "Layers") && all.iter().any(|l| l == "New layer") && cyrillic(&all).is_empty(), "{all:?}");
         lang::set(0);
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
+    fn duplicates_side_by_side() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("twins", &["a/1.jpg", "b/2.png", "b/3.jpg", "b/4.jpg", "b/5.jpg"], &ctx);
+        let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/photo.jpg");
+        let bytes = std::fs::read(&photo).unwrap();
+        let mut other = image::full(&photo, 0, None).unwrap();
+        other.pixels.reverse();
+        let other = image::encode(&other, true, &photo).unwrap();
+        overwrite(&dir.join("a/1.jpg"), &bytes);
+        overwrite(&dir.join("b/2.png"), &image::encode(&image::full(&photo, 0, None).unwrap(), false, &photo).unwrap());
+        overwrite(&dir.join("b/3.jpg"), &other);
+        overwrite(&dir.join("b/4.jpg"), &other);
+        press(&mut app, &ctx, 1.0, "Дубликаты");
+        let wait = |app: &mut App, time: f64| {
+            for _ in 0..1500 {
+                step(app, &ctx, time, vec![]);
+                if !app.twins_pending() {
+                    return;
+                }
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("поиск не кончился");
+        };
+        wait(&mut app, 2.0);
+        let names = |app: &App| app.list().iter().map(|&at| file_name(&app.path(at))).collect::<Vec<_>>().join(" ");
+        assert_eq!((names(&app).as_str(), &app.months[..]), ("3.jpg 4.jpg 2.png 1.jpg", &[(0, "=".to_owned()), (2, "~".to_owned())][..]));
+        assert!(labels(&mut app, &ctx, 2.5).iter().any(|l| l == "Выбрать лишние копии"));
+        press(&mut app, &ctx, 3.0, "Выбрать лишние копии");
+        assert_eq!(app.selected_path(), Some(dir.join("b/4.jpg")));
+        app.toggle_star(&[app.list()[1]]);
+        press(&mut app, &ctx, 4.0, "Выбрать лишние копии");
+        assert_eq!(app.selected_path(), Some(dir.join("b/3.jpg")));
+        let mut longer = other.clone();
+        longer.push(0);
+        overwrite(&dir.join("b/3.jpg"), &longer);
+        press(&mut app, &ctx, 5.0, "Выбрать лишние копии");
+        assert_eq!(app.error.as_deref(), Some("Файлы изменились, нажмите F5"));
+        app.forget(&HashSet::from([dir.join("b/3.jpg")]));
+        assert_eq!(names(&app), "2.png 1.jpg");
+        step(&mut app, &ctx, 6.0, key(Key::F5, Modifiers::NONE));
+        wait(&mut app, 7.0);
+        assert_eq!((names(&app).as_str(), app.months.iter().filter(|m| m.1 == "=").count()), ("2.png 1.jpg 3.jpg 4.jpg", 0));
         drop(app);
         clean_up(&dir);
     }

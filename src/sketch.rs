@@ -455,9 +455,9 @@ struct Opened {
     simplified: bool,
 }
 
-type Stamp = Option<(std::time::SystemTime, u64)>;
+pub type Stamp = Option<(std::time::SystemTime, u64)>;
 
-fn stamp(path: &Path) -> Stamp {
+pub fn stamp(path: &Path) -> Stamp {
     let file = std::fs::metadata(path).ok()?;
     Some((file.modified().ok()?, file.len()))
 }
