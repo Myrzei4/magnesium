@@ -437,7 +437,7 @@ impl App {
         let paths: Vec<PathBuf> = photos.iter().map(|p| p.path.clone()).filter(|p| is_jpeg(p)).collect();
         let jobs: Vec<usize> = match one {
             Some(p) => paths.iter().position(|x| *x == photos[p].path).into_iter().collect(),
-            None => (0..paths.len()).filter(|&i| !file_name(&paths[i]).contains(" (починено") && !file_name(&paths[i]).contains(" (repaired")).collect(),
+            None => (0..paths.len()).filter(|&i| !lang::all("починено").any(|mark| file_name(&paths[i]).contains(&format!(" ({mark}")))).collect(),
         };
         let whole = one.is_none();
         let (tx, rx) = mpsc::channel();
@@ -889,39 +889,61 @@ impl App {
         }
         let frame = egui::Frame::NONE.fill(look::CARD).stroke(Stroke::new(1.0_f32, look::HAIRLINE)).corner_radius(16).inner_margin(24);
         let modal = Modal::new(Id::new("settings")).frame(frame).show(ctx, |ui| {
-            ui.set_width(440.0);
-            ui.label(RichText::new(tr("Настройки")).size(18.0));
-            ui.add_space(16.0);
-            ui.label(RichText::new(tr("Язык")).color(look::SECONDARY));
-            ui.horizontal(|ui| {
-                for (i, (_, name)) in lang::LANGS.iter().enumerate() {
-                    let on = lang::now() == i;
-                    let text = RichText::new(*name).color(if on { look::TEXT } else { look::SECONDARY });
-                    if ui.add(Button::selectable(on, text).min_size(vec2(96.0, look::ROW))).clicked() && !on {
-                        lang::set(i);
-                        self.details = None;
-                        (self.error, self.info, self.report) = (None, None, String::new());
+            ui.set_width(460.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let setting = |ui: &mut Ui, name: &str, about: &str, control: &mut dyn FnMut(&mut Ui)| {
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(280.0);
+                        if about.is_empty() {
+                            ui.add_space(6.0);
+                        }
+                        ui.label(name);
+                        if !about.is_empty() {
+                            ui.label(RichText::new(about).small().color(look::SECONDARY));
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| control(ui));
+                });
+                ui.add_space(12.0);
+            };
+            let line = |ui: &mut Ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(rect, 0.0, look::HAIRLINE);
+            };
+            let close = ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Настройки")).font(look::strong(18.0)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| look::icon_button(ui, icon::CLOSE, tr("Закрыть"), "Esc").clicked()).inner
+            });
+            ui.add_space(4.0);
+            setting(ui, tr("Язык"), "", &mut |ui| {
+                let now = lang::LANGS[lang::now()].1;
+                let button = ui.add(Button::new(format!("{now}  ⏷")).min_size(vec2(136.0, look::ROW)));
+                button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("{}: {now}", tr("Язык"))));
+                egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+                    ui.set_width(176.0);
+                    for (i, (_, name)) in lang::LANGS.iter().enumerate() {
+                        let on = lang::now() == i;
+                        if look::row(ui, if on { icon::CHECK } else { "" }, name, "", 0.0, false).clicked() && !on {
+                            lang::set(i);
+                            self.details = None;
+                            (self.error, self.info, self.report) = (None, None, String::new());
+                        }
                     }
+                });
+            });
+            line(ui);
+            setting(ui, tr("Папка с фото"), &self.root.display().to_string(), &mut |ui| {
+                if ui.add_enabled(self.picker.is_none(), Button::new(tr("Изменить")).min_size(vec2(0.0, look::ROW))).clicked() {
+                    self.pick_folder(tr("Папка с фото"), ui.ctx());
                 }
             });
-            ui.add_space(16.0);
-            ui.scope(|ui| {
-                ui.spacing_mut().icon_width = 20.0;
-                ui.spacing_mut().icon_width_inner = 12.0;
-                ui.spacing_mut().icon_spacing = 8.0;
-                let states = &mut ui.visuals_mut().widgets;
-                for state in [&mut states.inactive, &mut states.hovered, &mut states.active] {
-                    state.corner_radius = 4.into();
-                    state.bg_stroke = Stroke::new(1.0_f32, look::MUTED);
-                }
-                ui.checkbox(&mut self.pen.advanced, tr("Продвинутое редактирование"));
+            line(ui);
+            setting(ui, tr("Продвинутое редактирование"), tr("Слои, непрозрачность и файлы .ora для Krita. Когда выключено, рисование простое, как в Paint"), &mut |ui| {
+                look::switch(ui, &mut self.pen.advanced, tr("Продвинутое редактирование"));
             });
-            ui.label(RichText::new(tr("Слои, непрозрачность и файлы .ora для Krita. Когда выключено, рисование простое, как в Paint")).small().color(look::SECONDARY));
-            ui.add_space(16.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let main = Button::new(RichText::new(tr("Готово")).color(look::PAGE)).fill(look::TEXT);
-                ui.add(main).on_hover_text("Esc").clicked()
-            }).inner
+            close.inner
         });
         if modal.inner || modal.should_close() {
             self.settings = false;
@@ -2140,8 +2162,11 @@ mod tests {
         let cyrillic = |l: &[String]| l.iter().filter(|l| l.chars().any(|c| ('а'..='я').contains(&c.to_lowercase().next().unwrap()))).cloned().collect::<Vec<_>>();
         press(&mut app, &ctx, 1.0, "Настройки");
         step(&mut app, &ctx, 1.3, vec![]);
-        press(&mut app, &ctx, 1.5, "English");
-        press(&mut app, &ctx, 2.0, "Done");
+        press(&mut app, &ctx, 1.5, "Язык: Русский");
+        press(&mut app, &ctx, 1.7, "English");
+        step(&mut app, &ctx, 1.9, vec![]);
+        assert!(app.settings && lang::now() == 1);
+        press(&mut app, &ctx, 2.0, "Close");
         assert!(!app.settings);
         assert_eq!(cyrillic(&labels(&mut app, &ctx, 2.5)), Vec::<String>::new());
         app.active = true;

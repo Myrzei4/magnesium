@@ -25,7 +25,7 @@ impl std::fmt::Display for Date {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self.when() {
             Some(when) => write!(f, "{}{when}", if self.taken { tr("снято ") } else { tr("файл от ") }),
-            None => f.write_str("дата неизвестна"),
+            None => f.write_str(tr("дата неизвестна")),
         }
     }
 }
@@ -33,7 +33,7 @@ impl std::fmt::Display for Date {
 impl Date {
     pub fn when(&self) -> Option<String> {
         let t = |r: std::ops::Range<usize>| self.text.get(r);
-        if !crate::lang::russian() {
+        if crate::lang::english() {
             return Some(format!("{}-{}-{} {}", t(0..4)?, t(5..7)?, t(8..10)?, t(11..16)?));
         }
         Some(format!("{}.{}.{} {}", t(8..10)?, t(5..7)?, t(0..4)?, t(11..16)?))
@@ -70,16 +70,39 @@ impl Term {
 
 type Parts = [Option<u32>; 3];
 
-const MONTHS: [[&str; 2]; 12] = [
+const MONTHS: [[[&str; 2]; 12]; crate::lang::LANGS.len()] = [RU, EN, UK, BE, PL];
+
+const RU: [[&str; 2]; 12] = [
     ["январь", "января"], ["февраль", "февраля"], ["март", "марта"], ["апрель", "апреля"],
     ["май", "мая"], ["июнь", "июня"], ["июль", "июля"], ["август", "августа"],
     ["сентябрь", "сентября"], ["октябрь", "октября"], ["ноябрь", "ноября"], ["декабрь", "декабря"],
 ];
 
-const MONTHS_EN: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const EN: [[&str; 2]; 12] = [
+    ["january"; 2], ["february"; 2], ["march"; 2], ["april"; 2], ["may"; 2], ["june"; 2],
+    ["july"; 2], ["august"; 2], ["september"; 2], ["october"; 2], ["november"; 2], ["december"; 2],
+];
+
+const UK: [[&str; 2]; 12] = [
+    ["січень", "січня"], ["лютий", "лютого"], ["березень", "березня"], ["квітень", "квітня"],
+    ["травень", "травня"], ["червень", "червня"], ["липень", "липня"], ["серпень", "серпня"],
+    ["вересень", "вересня"], ["жовтень", "жовтня"], ["листопад", "листопада"], ["грудень", "грудня"],
+];
+
+const BE: [[&str; 2]; 12] = [
+    ["студзень", "студзеня"], ["люты", "лютага"], ["сакавік", "сакавіка"], ["красавік", "красавіка"],
+    ["май", "мая"], ["чэрвень", "чэрвеня"], ["ліпень", "ліпеня"], ["жнівень", "жніўня"],
+    ["верасень", "верасня"], ["кастрычнік", "кастрычніка"], ["лістапад", "лістапада"], ["снежань", "снежня"],
+];
+
+const PL: [[&str; 2]; 12] = [
+    ["styczeń", "stycznia"], ["luty", "lutego"], ["marzec", "marca"], ["kwiecień", "kwietnia"],
+    ["maj", "maja"], ["czerwiec", "czerwca"], ["lipiec", "lipca"], ["sierpień", "sierpnia"],
+    ["wrzesień", "września"], ["październik", "października"], ["listopad", "listopada"], ["grudzień", "grudnia"],
+];
 
 pub fn month_title(month: &str) -> String {
-    let names = if crate::lang::russian() { MONTHS.map(|m| m[0]) } else { MONTHS_EN };
+    let names = MONTHS[crate::lang::now()].map(|m| m[0]);
     let name = month.get(5..7).and_then(|m| names.get(m.parse::<usize>().ok()?.checked_sub(1)?));
     let Some(name) = name else { return tr("Без даты").into() };
     let first = name.chars().next().unwrap();
@@ -87,8 +110,9 @@ pub fn month_title(month: &str) -> String {
 }
 
 fn month(word: &str) -> Option<u32> {
-    let mut names = MONTHS.iter().zip(MONTHS_EN);
-    let i = names.position(|(m, en)| word.chars().count() >= 3 && (en.starts_with(word) || m.iter().any(|m| m.starts_with(word))))?;
+    let plain = |w: &str| w.replace('ń', "n").replace('ś', "s").replace('ź', "z");
+    let word = plain(word);
+    let i = (0..12).find(|&i| word.chars().count() >= 3 && [crate::lang::now(), 0, 1].iter().any(|&l| MONTHS[l][i].iter().any(|m| plain(m).starts_with(&word))))?;
     Some(i as u32 + 1)
 }
 
@@ -184,8 +208,8 @@ pub fn terms(query: &str) -> Vec<Term> {
         let left = (1..=3).rev().filter(|n| *n <= i).find_map(|n| Some((i - n, phrase(i - n, i)?)));
         let right = (1..=3).rev().find_map(|n| Some((i + n, phrase(i + 1, i + 1 + n)?)));
         let (Some((mut first, a)), Some((last, b))) = (left, right) else { continue };
-        let since = first > 0 && ["с", "со", "from"].contains(&bits[first - 1].0);
-        if bits[i].0 != "–" && !(["по", "to"].contains(&bits[i].0) && since) {
+        let since = first > 0 && ["с", "со", "from", "з", "із", "са", "od"].contains(&bits[first - 1].0);
+        if bits[i].0 != "–" && !(["по", "to", "до", "па", "да", "do"].contains(&bits[i].0) && since) {
             continue;
         }
         first -= since as usize;
@@ -512,6 +536,11 @@ mod tests {
 
     #[test]
     fn dates_in_search() {
+        let show = |t: Term| match t.when {
+            None => "-".to_owned(),
+            Some(w) if w.from == w.to => w.from,
+            Some(w) => format!("{}..{}{}", w.from, w.to, if w.wraps { " через год" } else { "" }),
+        };
         for (query, expected) in [
             ("2019", "2019:??:??"),
             ("июль 2019", "????:07:?? 2019:??:??"),
@@ -542,15 +571,25 @@ mod tests {
             ("3 – 15", "- - -"),
             ("img-2019 по 2020", "- - 2020:??:??"),
         ] {
-            let show = |t: Term| match t.when {
-                None => "-".to_owned(),
-                Some(w) if w.from == w.to => w.from,
-                Some(w) => format!("{}..{}{}", w.from, w.to, if w.wraps { " через год" } else { "" }),
-            };
             let found: Vec<_> = terms(query).into_iter().map(show).collect();
             assert_eq!(found.join(" "), expected, "{query}");
         }
         assert_eq!((month_title("2019:07").as_str(), month_title("").as_str()), ("Июль 2019", "Без даты"));
+        for (lang, query, expected) in [
+            (2, "3 липня 2019", "????:??:03 ????:07:?? 2019:??:??"),
+            (2, "з 3 по 15 серпня", "????:08:03..????:08:15"),
+            (3, "чэрвень–жнівень 2019", "2019:06:??..2019:08:??"),
+            (3, "з 3 па 15 жніўня", "????:08:03..????:08:15"),
+            (4, "od 3 do 15 lipca", "????:07:03..????:07:15"),
+            (4, "wrzesien 2019 – październik", "2019:09:??..2019:10:??"),
+            (4, "липень 3 июля", "- ????:??:03 ????:07:??"),
+        ] {
+            crate::lang::set(lang);
+            let found: Vec<_> = terms(query).into_iter().map(show).collect();
+            assert_eq!(found.join(" "), expected, "{query}");
+        }
+        assert_eq!(month_title("2019:09"), "Wrzesień 2019");
+        crate::lang::set(0);
         assert_eq!(terms("2018-2020 дача")[0].text, "2018-2020");
         let fits = |query: &str, date: &str| {
             let date = Date { text: format!("{date} 10:00:00"), taken: true };

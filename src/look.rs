@@ -169,6 +169,18 @@ pub fn primary(ui: &mut Ui, enabled: bool, name: &str) -> Response {
     ui.add_enabled(enabled, Button::new(RichText::new(name).color(PAGE)).fill(TEXT))
 }
 
+pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) {
+    let (rect, response) = ui.allocate_exact_size(vec2(40.0, ROW), Sense::click());
+    *on ^= response.clicked();
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, name));
+    let track = Rect::from_center_size(rect.center(), vec2(40.0, 22.0));
+    let slide = ui.ctx().animate_bool(response.id, *on);
+    let line = if response.has_focus() || response.hovered() { SECONDARY } else if *on { ACCENT } else { MUTED };
+    ui.painter().rect(track, 11.0, if *on { ACCENT } else { RAISED }, Stroke::new(1.0_f32, line), StrokeKind::Inside);
+    let x = lerp(track.left() + 11.0..=track.right() - 11.0, slide);
+    ui.painter().circle_filled(pos2(x, track.center().y), 7.0, if *on { PAGE } else { SECONDARY });
+}
+
 pub fn divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(13.0, ROW), Sense::hover());
     ui.painter().vline(rect.center().x, rect.shrink2(vec2(0.0, 6.0)).y_range(), Stroke::new(1.0_f32, HAIRLINE));

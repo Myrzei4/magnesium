@@ -386,7 +386,7 @@ pub fn file_size(bytes: u64) -> String {
 
 pub fn number(x: f64) -> String {
     let x = (x * 10.0).round() / 10.0;
-    if crate::lang::russian() { x.to_string().replace('.', ",") } else { x.to_string() }
+    if crate::lang::english() { x.to_string() } else { x.to_string().replace('.', ",") }
 }
 
 fn exposure(seconds: f64) -> String {
