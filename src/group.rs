@@ -13,6 +13,10 @@ use std::{
     thread,
 };
 
+fn low(path: &Path) -> PathBuf {
+    path.to_string_lossy().to_lowercase().into()
+}
+
 type At = (usize, usize);
 type Moved = (Vec<(PathBuf, PathBuf)>, Option<String>);
 
@@ -199,22 +203,25 @@ impl App {
         });
     }
 
-    fn add(&mut self, dir: &Path, photos: Vec<Photo>) {
-        let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-        let (place, root) = (low(dir), low(&self.root));
-        let Ok(inside) = place.strip_prefix(&root) else { return };
-        if photos.is_empty() || inside.iter().any(|n| n.to_string_lossy().starts_with(['.', '$'])) {
-            return;
-        }
-        let keep = self.selected_path();
-        let f = self.folders.iter().position(|x| low(&x.path) == place).unwrap_or_else(|| {
+    pub fn folder_at(&mut self, dir: &Path) -> usize {
+        self.folders.iter().position(|x| low(&x.path) == low(dir)).unwrap_or_else(|| {
             let at = self.folders.iter().position(|x| library::folder_order(dir, &x.path).is_lt()).unwrap_or(self.folders.len());
             self.folders.insert(at, Folder { path: dir.to_owned(), photos: vec![] });
             if let Place::Folder(i) = &mut self.place {
                 *i += (*i >= at) as usize;
             }
             at
-        });
+        })
+    }
+
+    fn add(&mut self, dir: &Path, photos: Vec<Photo>) {
+        let (place, root) = (low(dir), low(&self.root));
+        let Ok(inside) = place.strip_prefix(&root) else { return };
+        if photos.is_empty() || library::hidden(inside) {
+            return;
+        }
+        let keep = self.selected_path();
+        let f = self.folder_at(dir);
         let folder = &mut self.folders[f];
         let known: HashSet<_> = folder.photos.iter().map(|p| p.path.clone()).collect();
         folder.photos.extend(photos.into_iter().filter(|p| !known.contains(&p.path)));

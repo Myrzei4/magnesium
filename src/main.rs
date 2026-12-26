@@ -11,6 +11,7 @@ mod repair;
 mod sketch;
 mod timeline;
 mod twins;
+mod watch;
 
 use crate::lang::{tr, tf};
 use eframe::egui::{self, *};
@@ -200,6 +201,8 @@ struct App {
     picker: Option<mpsc::Receiver<PathBuf>>,
     bring: Option<(Vec<PathBuf>, bool)>,
     transfer: Option<group::Transfer>,
+    watching: bool,
+    watch: Option<watch::Watch>,
     picked: HashSet<PathBuf>,
     anchor: Option<PathBuf>,
     band: Option<(Vec2, HashSet<PathBuf>)>,
@@ -285,6 +288,8 @@ impl App {
         let root = root.filter(|p| p.is_dir()).or_else(image::pictures_dir).unwrap_or_default();
         let tile = load("tile").and_then(|t| t.parse().ok()).unwrap_or(160.0_f32);
         let mut app = Self::new(&cc.egui_ctx, root, pending, tile.clamp(96.0, 256.0));
+        app.watching = true;
+        app.watch(&cc.egui_ctx);
         app.order = load("order").and_then(|t| ORDERS.get(t.parse::<usize>().ok()?)).map_or(Order::Name, |o| o.0);
         app.interval = load("interval").and_then(|t| t.parse().ok()).unwrap_or(4.0_f32).clamp(1.0, 60.0);
         app.pen.advanced = load("advanced").is_some_and(|t| t == "true");
@@ -304,6 +309,8 @@ impl App {
             picker: None,
             bring: None,
             transfer: None,
+            watching: false,
+            watch: None,
             picked: HashSet::new(),
             anchor: None,
             band: None,
@@ -357,6 +364,8 @@ impl App {
     }
 
     fn rescan(&mut self, ctx: &Context) {
+        // Раньше обхода: изменения во время него не потеряются.
+        self.watch(ctx);
         self.remember();
         self.drop_group();
         self.folders.clear();
@@ -1683,6 +1692,7 @@ impl App {
         self.receive_repair();
         self.receive_deleted();
         self.receive_transfer(ctx);
+        self.receive_changes();
         self.receive_dates();
         match self.picker.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(root)) => {
@@ -2422,6 +2432,64 @@ mod tests {
         step(&mut app, &ctx, 6.0, key(Key::F5, Modifiers::NONE));
         wait(&mut app, 7.0);
         assert_eq!((names(&app).as_str(), app.months.iter().filter(|m| m.1 == "=").count()), ("2.png 1.jpg 3.jpg 4.jpg", 0));
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
+    fn notices_changes() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("watch", &["a/2.jpg", "a/4.jpg", "c/1.jpg"], &ctx);
+        app.watching = true;
+        app.watch(&ctx);
+        thread::sleep(std::time::Duration::from_millis(300));
+        app.selected = 1;
+        let shown = |app: &App| app.folders.iter().map(|f| {
+            let photos = f.photos.iter().map(|p| format!("{}{}", file_name(&p.path), if p.starred { "*" } else { "" }));
+            format!("{}: {}", file_name(&f.path), photos.collect::<Vec<_>>().join(" "))
+        }).collect::<Vec<_>>().join(", ");
+        let wait = |app: &mut App, want: &str| {
+            for _ in 0..1000 {
+                step(app, &ctx, 1.0, vec![]);
+                if shown(app) == want {
+                    return;
+                }
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("ждали «{want}», есть «{}»", shown(app));
+        };
+        let plain = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/plain.jpg");
+        std::fs::copy(&plain, dir.join("a/3.jpg")).unwrap();
+        wait(&mut app, "a: 2.jpg 3.jpg 4.jpg, c: 1.jpg");
+        assert_eq!(app.selected_path(), Some(dir.join("a/4.jpg")));
+        let writing = std::fs::File::create(dir.join("a/1.jpg")).unwrap();
+        std::fs::copy(&plain, dir.join("a/5.jpg")).unwrap();
+        wait(&mut app, "a: 2.jpg 3.jpg 4.jpg 5.jpg, c: 1.jpg");
+        drop(writing);
+        wait(&mut app, "a: 1.jpg 2.jpg 3.jpg 4.jpg 5.jpg, c: 1.jpg");
+        let outside = dir.with_extension("outside");
+        std::fs::create_dir_all(outside.join("in")).unwrap();
+        std::fs::copy(&plain, outside.join("in/7.jpg")).unwrap();
+        std::fs::rename(&outside, dir.join("b")).unwrap();
+        std::fs::write(dir.join("c/.picasa.ini"), "[1.jpg]\r\nstar=yes\r\n").unwrap();
+        wait(&mut app, "a: 1.jpg 2.jpg 3.jpg 4.jpg 5.jpg, in: 7.jpg, c: 1.jpg*");
+        let four = dir.join("a/4.jpg");
+        app.damage.insert(four.clone(), true);
+        overwrite(&four, &std::fs::read(plain.with_file_name("photo.jpg")).unwrap());
+        for _ in 0..1000 {
+            step(&mut app, &ctx, 1.0, vec![]);
+            if app.damage.get(&four) != Some(&true) {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(app.damage.get(&four) != Some(&true) && app.selected_path() == Some(four.clone()));
+        let done = (0..100).any(|_| std::fs::remove_file(&four).is_ok() || { thread::sleep(std::time::Duration::from_millis(50)); false });
+        assert!(done);
+        std::fs::rename(dir.join("b"), dir.join("d")).unwrap();
+        wait(&mut app, "a: 1.jpg 2.jpg 3.jpg 5.jpg, c: 1.jpg*, in: 7.jpg");
+        assert_eq!((app.selected_path(), app.place == Place::Folder(0)), (Some(dir.join("a/5.jpg")), true));
+        assert!(app.folders[2].path == dir.join("d/in") && app.error.is_none());
         drop(app);
         clean_up(&dir);
     }

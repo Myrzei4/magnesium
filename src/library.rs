@@ -8,7 +8,7 @@ use std::{
 };
 use windows::{core::HSTRING, Win32::UI::Shell::StrCmpLogicalW};
 
-const INI: &str = ".picasa.ini";
+pub const INI: &str = ".picasa.ini";
 const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
 const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif",
@@ -262,23 +262,33 @@ impl Folder {
 }
 
 pub fn scan(dir: &Path, found: &mut dyn FnMut(Folder) -> bool) -> bool {
+    let Some((folder, dirs)) = read_folder(dir) else { return true };
+    (folder.photos.is_empty() || found(folder)) && dirs.iter().all(|d| scan(d, found))
+}
+
+pub fn is_photo(path: &Path) -> bool {
+    path.extension().is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+pub fn hidden(path: &Path) -> bool {
+    path.iter().any(|n| n.to_string_lossy().starts_with(['.', '$']))
+}
+
+pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
     use std::os::windows::fs::MetadataExt;
-    let Ok(entries) = fs::read_dir(dir) else { return true };
+    let entries = fs::read_dir(dir).ok()?;
     let (mut dirs, mut files) = (vec![], vec![]);
     let mut stamps = std::collections::HashMap::new();
     for entry in entries.flatten() {
         let Ok(kind) = entry.file_type() else { continue };
         let path = entry.path();
         let name = file_name(&path);
-        if name.starts_with(['.', '$']) {
+        if hidden(Path::new(&name)) {
             continue;
         }
         if kind.is_dir() {
             dirs.push(path);
-        } else if path
-            .extension()
-            .is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
-        {
+        } else if is_photo(&path) {
             let stamp = entry.metadata().ok().filter(|m| !crate::files::cloud_only(m)).map(|m| (m.last_write_time(), m.file_size()));
             stamps.insert(path.clone(), stamp.unwrap_or_default());
             files.push(path);
@@ -286,22 +296,17 @@ pub fn scan(dir: &Path, found: &mut dyn FnMut(Folder) -> bool) -> bool {
     }
     sort_naturally(&mut dirs);
     sort_naturally(&mut files);
-    if !files.is_empty() {
-        let marks = marks(&fs::read(dir.join(INI)).unwrap_or_default());
-        let photos = files
-            .into_iter()
-            .map(|path| {
-                let key = file_name(&path).to_lowercase();
-                let (starred, turns) = marks.get(&key).copied().unwrap_or_default();
-                let stamp = stamps.get(&path).copied().unwrap_or_default();
-                Photo { path, key, starred, turns, date: None, stamp }
-            })
-            .collect();
-        if !found(Folder { path: dir.to_owned(), photos }) {
-            return false;
-        }
-    }
-    dirs.iter().all(|d| scan(d, found))
+    let marks = if files.is_empty() { HashMap::new() } else { marks(&fs::read(dir.join(INI)).unwrap_or_default()) };
+    let photos = files
+        .into_iter()
+        .map(|path| {
+            let key = file_name(&path).to_lowercase();
+            let (starred, turns) = marks.get(&key).copied().unwrap_or_default();
+            let stamp = stamps.get(&path).copied().unwrap_or_default();
+            Photo { path, key, starred, turns, date: None, stamp }
+        })
+        .collect();
+    Some((Folder { path: dir.to_owned(), photos }, dirs))
 }
 
 fn sort_naturally(paths: &mut Vec<PathBuf>) {
