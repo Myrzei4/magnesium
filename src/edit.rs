@@ -262,6 +262,8 @@ pub struct Edit {
     redo: Vec<Change>,
     held: bool,
     grip: Option<(Grip, Rect, Pos2)>,
+    toning: bool,
+    before: bool,
     asking: bool,
     leaving: bool,
     quit: bool,
@@ -284,7 +286,7 @@ impl Edit {
         let now = Change::new(Vec2::splat(1.0));
         Self {
             path, turns, loading, base: None, size: Vec2::splat(1.0), plain: None, toned: None, shown: Tone::default(), job: None, now,
-            undo: vec![], redo: vec![], held: false, grip: None, asking: false, leaving: false, quit: false, saving: None,
+            undo: vec![], redo: vec![], held: false, grip: None, toning: false, before: false, asking: false, leaving: false, quit: false, saving: None,
         }
     }
 
@@ -416,7 +418,8 @@ impl App {
             leave = edit_keys(ctx, &mut edit);
             leave |= self.edit_bar(ctx, &mut edit);
             edit_panel(ctx, &mut edit);
-            edit_area(ctx, &mut edit);
+            let area = edit_area(ctx, &mut edit);
+            self.toast(ctx, area, false);
             leave |= self.edit_question(ctx, &mut edit);
             self.images.submit();
         }
@@ -434,48 +437,36 @@ impl App {
 
     fn edit_bar(&mut self, ctx: &Context, edit: &mut Edit) -> bool {
         let mut leave = false;
-        let bar = egui::Frame::NONE.fill(look::PAGE).inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 8 });
-        TopBottomPanel::bottom("edit").frame(bar).show(ctx, |ui| {
-            ui.add_enabled_ui(edit.saving.is_none() && !edit.asking, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.add_space(-8.0);
-                    if look::icon_button(ui, icon::BACK, tr("Закончить"), "Esc").clicked() {
-                        leave = leave_edit(edit);
-                    }
-                    ui.add_space(12.0);
-                    for (back, glyph, name, hint) in [(true, icon::UNDO, tr("Отменить"), "Ctrl+Z"), (false, icon::REDO, tr("Вернуть"), "Ctrl+Y")] {
-                        let ready = if back { !edit.undo.is_empty() } else { !edit.redo.is_empty() };
-                        if ui.add_enabled_ui(ready, |ui| look::icon_button(ui, glyph, name, hint)).inner.clicked() {
-                            edit.step(back);
-                        }
-                    }
-                    ui.add_space(12.0);
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let main = Button::new(RichText::new(tr("Сохранить")).color(look::PAGE)).fill(look::TEXT);
-                        if ui.add_enabled(edit.unsaved(), main).on_hover_text("Ctrl+S").clicked() {
-                            (edit.asking, edit.leaving) = (true, false);
-                        }
-                        if edit.saving.is_some() {
-                            ui.label(RichText::new(tr("Сохраняю…")).color(look::SECONDARY));
-                            ui.spinner();
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
-                            ui.label(crate::file_name(&edit.path));
-                            if edit.base.is_some() {
-                                let [w, h] = edit.now.output(edit.size);
-                                ui.label(RichText::new(format!("{w} × {h}")).color(look::SECONDARY));
-                            }
-                            match &self.error {
-                                Some(e) => ui.colored_label(look::DANGER, e),
-                                None => ui.label(RichText::new(tr("Держите пробел, чтобы увидеть, как было")).color(look::MUTED)),
-                            };
-                        });
-                    });
-                });
-            });
+        let edit = std::cell::RefCell::new(edit);
+        let enabled = { let e = edit.borrow(); e.saving.is_none() && !e.asking };
+        crate::shell::work_bar(ctx, "edit", enabled, |ui| {
+            let mut edit = edit.borrow_mut();
+            if look::primary(ui, edit.unsaved(), tr("Сохранить")).on_hover_text("Ctrl+S").clicked() {
+                (edit.asking, edit.leaving) = (true, false);
+            }
+            ui.add_space(8.0);
+            for (back, glyph, name, hint) in [(false, icon::REDO, tr("Вернуть"), "Ctrl+Y"), (true, icon::UNDO, tr("Отменить"), "Ctrl+Z")] {
+                let ready = if back { !edit.undo.is_empty() } else { !edit.redo.is_empty() };
+                if ui.add_enabled_ui(ready, |ui| look::icon_button(ui, glyph, name, hint)).inner.clicked() {
+                    edit.step(back);
+                }
+            }
+            let before = ui.add_enabled_ui(edit.unsaved(), |ui| look::icon_button(ui, icon::SHOWN, tr("Как было"), tr("держите кнопку или пробел"))).inner;
+            edit.before = before.is_pointer_button_down_on();
+            if edit.saving.is_some() {
+                ui.label(RichText::new(tr("Сохраняю…")).color(look::SECONDARY));
+                ui.spinner();
+            }
+        }, |ui| {
+            let mut edit = edit.borrow_mut();
+            if look::icon_button(ui, icon::BACK, tr("Закончить"), "Esc").clicked() {
+                leave = leave_edit(&mut edit);
+            }
+            ui.label(RichText::new(crate::file_name(&edit.path)).font(look::strong(14.0)));
+            if edit.base.is_some() {
+                let [w, h] = edit.now.output(edit.size);
+                ui.label(RichText::new(format!("{w} × {h}")).color(look::SECONDARY));
+            }
         });
         leave
     }
@@ -560,59 +551,64 @@ fn slider(ui: &mut Ui, name: &str, value: &mut f32, limit: f32, digits: usize, u
 }
 
 fn edit_panel(ctx: &Context, edit: &mut Edit) {
-    let frame = egui::Frame::NONE.fill(look::PAGE).inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 12 });
-    SidePanel::right("edit tools").frame(frame).resizable(false).exact_width(288.0).show(ctx, |ui| {
+    let frame = egui::Frame::NONE.fill(look::SIDEBAR).inner_margin(16);
+    SidePanel::right("edit tools").frame(frame).resizable(false).exact_width(280.0).show(ctx, |ui| {
         if edit.asking || edit.saving.is_some() || edit.base.is_none() {
             ui.disable();
         }
         let mut next = edit.now;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            let title = |ui: &mut Ui, name: &str| {
-                ui.label(RichText::new(name).size(16.0));
-                ui.add_space(4.0);
-            };
-            title(ui, tr("Кадр"));
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().button_padding = vec2(8.0, 4.0);
-                for (i, (name, ratio)) in SHAPES.into_iter().enumerate() {
-                    let on = next.shape == i;
-                    let text = RichText::new(tr(name)).color(if on { look::TEXT } else { look::SECONDARY });
-                    let button = ui.add(Button::selectable(on, text).min_size(vec2(0.0, look::ROW)));
-                    let button = if ratio.is_some_and(|r| r != 1.0) { button.on_hover_text(tr("Ещё один щелчок ставит рамку на бок")) } else { button };
-                    if button.clicked() {
-                        next.flipped = on && !next.flipped;
-                        next.shape = i;
-                        if let Some(r) = next.ratio(edit.size) {
-                            let w = edit.size.x.min(edit.size.y * r);
-                            next.crop = Rect::from_center_size(Pos2::ZERO, vec2(w, w / r));
-                        }
+            let half = vec2((ui.available_width() - 4.0) / 2.0, look::ROW);
+            ui.horizontal(|ui| {
+                for (toning, name) in [(false, tr("Кадр")), (true, tr("Свет и цвет"))] {
+                    let on = edit.toning == toning;
+                    let text = RichText::new(name).color(if on { look::TEXT } else { look::SECONDARY });
+                    if ui.add_sized(half, Button::selectable(on, text).fill(if on { look::RAISED } else { Color32::TRANSPARENT })).clicked() {
+                        edit.toning = toning;
                     }
                 }
             });
-            ui.add_space(8.0);
-            slider(ui, tr("Горизонт"), &mut next.angle, 15.0, 1, "°");
             ui.add_space(16.0);
-            title(ui, tr("Свет"));
-            let auto = ui.add_sized(vec2(ui.available_width(), look::ROW), Button::new(tr("Улучшить")));
-            if auto.on_hover_text(tr("Подобрать свет по снимку. Потом можно поправить ползунками")).clicked() {
-                if let Some(base) = &edit.base {
-                    next.tone = Tone { warmth: next.tone.warmth, tint: next.tone.tint, ..Tone::auto(base) };
+            if edit.toning {
+                let auto = ui.add_sized(vec2(ui.available_width(), look::ROW), Button::new(tr("Улучшить")));
+                if auto.on_hover_text(tr("Подобрать свет по снимку. Потом можно поправить ползунками")).clicked() {
+                    if let Some(base) = &edit.base {
+                        next.tone = Tone { warmth: next.tone.warmth, tint: next.tone.tint, ..Tone::auto(base) };
+                    }
                 }
-            }
-            ui.add_space(4.0);
-            let tone = &mut next.tone;
-            for (name, value) in [(tr("Яркость"), &mut tone.exposure), (tr("Контраст"), &mut tone.contrast), (tr("Тени"), &mut tone.shadows), (tr("Светлые места"), &mut tone.lights)] {
-                slider(ui, name, value, 100.0, 0, "");
+                ui.add_space(12.0);
+                let tone = &mut next.tone;
+                for (name, value) in [(tr("Яркость"), &mut tone.exposure), (tr("Контраст"), &mut tone.contrast), (tr("Тени"), &mut tone.shadows), (tr("Светлые места"), &mut tone.lights)] {
+                    slider(ui, name, value, 100.0, 0, "");
+                }
+                ui.add_space(12.0);
+                for (name, value) in [(tr("Теплота"), &mut tone.warmth), (tr("Оттенок"), &mut tone.tint), (tr("Насыщенность"), &mut tone.color)] {
+                    slider(ui, name, value, 100.0, 0, "");
+                }
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().button_padding = vec2(8.0, 4.0);
+                    for (i, (name, ratio)) in SHAPES.into_iter().enumerate() {
+                        let on = next.shape == i;
+                        let text = RichText::new(tr(name)).color(if on { look::TEXT } else { look::SECONDARY });
+                        let button = ui.add(Button::selectable(on, text).min_size(vec2(0.0, look::ROW)));
+                        let button = if ratio.is_some_and(|r| r != 1.0) { button.on_hover_text(tr("Ещё один щелчок ставит рамку на бок")) } else { button };
+                        if button.clicked() {
+                            next.flipped = on && !next.flipped;
+                            next.shape = i;
+                            if let Some(r) = next.ratio(edit.size) {
+                                let w = edit.size.x.min(edit.size.y * r);
+                                next.crop = Rect::from_center_size(Pos2::ZERO, vec2(w, w / r));
+                            }
+                        }
+                    }
+                });
+                ui.add_space(12.0);
+                slider(ui, tr("Горизонт"), &mut next.angle, 15.0, 1, "°");
             }
             ui.add_space(16.0);
-            title(ui, tr("Цвет"));
-            for (name, value) in [(tr("Теплота"), &mut tone.warmth), (tr("Оттенок"), &mut tone.tint), (tr("Насыщенность"), &mut tone.color)] {
-                slider(ui, name, value, 100.0, 0, "");
-            }
-            ui.add_space(16.0);
-            let reset = |ui: &mut Ui| ui.add_sized(vec2(ui.available_width(), look::ROW), Button::new(tr("Сбросить всё")));
-            if ui.add_enabled_ui(edit.unsaved(), reset).inner.clicked() {
+            if edit.unsaved() && ui.add_sized(vec2(ui.available_width(), look::ROW), Button::new(tr("Сбросить всё"))).clicked() {
                 next = Change::new(edit.size);
             }
         });
@@ -620,7 +616,7 @@ fn edit_panel(ctx: &Context, edit: &mut Edit) {
     });
 }
 
-fn edit_area(ctx: &Context, edit: &mut Edit) {
+fn edit_area(ctx: &Context, edit: &mut Edit) -> Rect {
     CentralPanel::default().frame(egui::Frame::NONE.fill(crate::SHADE)).show(ctx, |ui| {
         let Some(texture) = edit.toned.clone() else {
             ui.centered_and_justified(|ui| ui.label(RichText::new(tr("Загрузка…")).color(look::SECONDARY)));
@@ -632,10 +628,11 @@ fn edit_area(ctx: &Context, edit: &mut Edit) {
         let turn = Rot2::from_angle(edit.now.angle.to_radians());
         let half = edit.size / 2.0;
         let bounds = (turn * half).abs().max((turn * vec2(half.x, -half.y)).abs()) * 2.0;
+        let frame = edit.now.frame(edit.size);
+        let (bounds, middle) = if edit.toning { (frame.size(), frame.center()) } else { (bounds, Pos2::ZERO) };
         let place = crate::fit(bounds, area.shrink(24.0), 1.0 / ui.ctx().pixels_per_point());
         let k = place.width() / bounds.x;
-        let on_screen = |p: Pos2| place.center() + p.to_vec2() * k;
-        let frame = edit.now.frame(edit.size);
+        let on_screen = |p: Pos2| place.center() + (p - middle) * k;
         let shown = Rect::from_min_max(on_screen(frame.min), on_screen(frame.max));
 
         let grip_at = |p: Pos2| {
@@ -643,7 +640,8 @@ fn edit_area(ctx: &Context, edit: &mut Edit) {
             shown.expand(12.0).contains(p).then(|| (side(p.x, shown.left(), shown.right()), side(p.y, shown.top(), shown.bottom())))
         };
         let ready = !edit.asking && edit.saving.is_none();
-        if response.drag_started_by(PointerButton::Primary) && ready {
+        let framing = ready && !edit.toning;
+        if response.drag_started_by(PointerButton::Primary) && framing {
             let from = ui.input(|i| i.pointer.press_origin());
             edit.grip = from.and_then(|p| Some((grip_at(p)?, frame, p)));
         }
@@ -656,7 +654,7 @@ fn edit_area(ctx: &Context, edit: &mut Edit) {
         if !response.dragged() {
             edit.grip = None;
         }
-        if let Some(grip) = edit.grip.map(|g| g.0).or_else(|| grip_at(response.hover_pos()?)).filter(|_| ready) {
+        if let Some(grip) = edit.grip.map(|g| g.0).or_else(|| grip_at(response.hover_pos()?)).filter(|_| framing) {
             ui.ctx().set_cursor_icon(match grip {
                 (0.0, 0.0) => CursorIcon::Move,
                 (_, 0.0) => CursorIcon::ResizeHorizontal,
@@ -668,7 +666,7 @@ fn edit_area(ctx: &Context, edit: &mut Edit) {
 
         let frame = edit.now.frame(edit.size);
         let shown = Rect::from_min_max(on_screen(frame.min), on_screen(frame.max));
-        let before = ready && ui.input(|i| i.key_down(Key::Space));
+        let before = ready && (edit.before || ui.input(|i| i.key_down(Key::Space)));
         let texture = if before { edit.plain.clone().unwrap_or(texture) } else { texture };
         let mut mesh = Mesh::with_texture(texture.id());
         mesh.indices = vec![0, 1, 2, 0, 2, 3];
@@ -676,9 +674,9 @@ fn edit_area(ctx: &Context, edit: &mut Edit) {
             let pos = on_screen((turn * (half * vec2(x, y))).to_pos2());
             mesh.vertices.push(epaint::Vertex { pos, uv: pos2((x + 1.0) / 2.0, (y + 1.0) / 2.0), color: Color32::WHITE });
         }
-        let painter = ui.painter().with_clip_rect(area);
+        let painter = ui.painter().with_clip_rect(if edit.toning { shown.intersect(area) } else { area });
         painter.add(mesh);
-        if before {
+        if before || edit.toning {
             return;
         }
         let dim = Color32::from_black_alpha(170);
@@ -704,7 +702,7 @@ fn edit_area(ctx: &Context, edit: &mut Edit) {
         for (corner, x, y) in [(shown.left_top(), 1.0, 1.0), (shown.right_top(), -1.0, 1.0), (shown.right_bottom(), -1.0, -1.0), (shown.left_bottom(), 1.0, -1.0)] {
             painter.line(vec![corner + vec2(x * arm, 0.0), corner, corner + vec2(0.0, y * arm)], thick);
         }
-    });
+    }).response.rect
 }
 
 #[cfg(test)]

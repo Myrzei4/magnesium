@@ -9,7 +9,7 @@ pub const HAIRLINE: Color32 = Color32::from_rgba_premultiplied(19, 19, 19, 20);
 pub const TEXT: Color32 = Color32::from_rgb(237, 237, 237);
 pub const SECONDARY: Color32 = Color32::from_rgb(161, 161, 166);
 pub const MUTED: Color32 = Color32::from_rgb(133, 133, 139);
-pub const WAX: Color32 = Color32::from_rgb(242, 179, 61);
+pub const ACCENT: Color32 = Color32::from_rgb(96, 160, 255);
 pub const DANGER: Color32 = Color32::from_rgb(236, 93, 97);
 
 pub const ROW: f32 = 32.0;
@@ -17,15 +17,12 @@ pub const ROW: f32 = 32.0;
 pub mod icon {
     pub const LEFT: &str = "\u{E777}";
     pub const RIGHT: &str = "\u{E72C}";
-    pub const RESCAN: &str = "\u{E895}";
     pub const SEARCH: &str = "\u{E721}";
     pub const FOLDER: &str = "\u{E8B7}";
-    pub const LIBRARY: &str = "\u{E8B9}";
     pub const STAR: &str = "\u{E734}";
     pub const STARRED: &str = "\u{E735}";
     pub const CLOSE: &str = "\u{E711}";
     pub const CHECK: &str = "\u{E73E}";
-    pub const SLIDESHOW: &str = "\u{E786}";
     pub const COPY: &str = "\u{E8C8}";
     pub const DELETE: &str = "\u{E74D}";
     pub const BACK: &str = "\u{E72B}";
@@ -51,12 +48,34 @@ pub mod icon {
     pub const CROP: &str = "\u{E7A8}";
     pub const COPY_TO: &str = "\u{F413}";
     pub const MOVE_TO: &str = "\u{E8DE}";
+    pub const MORE: &str = "\u{E712}";
+    pub const VIEW: &str = "\u{E9E9}";
+    pub const OPEN: &str = "\u{E838}";
+    pub const OPEN_PHOTO: &str = "\u{E91B}";
+    pub const PLAY: &str = "\u{E768}";
     pub const TWINS: &str = "\u{F5ED}";
-    pub const SORT: &str = "\u{E8CB}";
 }
 
 pub fn icons(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("icons".into()))
+}
+
+pub fn strong(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("strong".into()))
+}
+
+pub fn floating() -> Frame {
+    let shadow = Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(140) };
+    Frame::NONE.fill(CARD).stroke(Stroke::new(1.0_f32, HAIRLINE)).corner_radius(14).inner_margin(6).shadow(shadow)
+}
+
+pub fn cut(ui: &mut Ui, text: &str, width: f32, color: Color32) -> Response {
+    let galley = WidgetText::from(RichText::new(text).color(color)).into_galley(ui, Some(TextWrapMode::Truncate), width, TextStyle::Body);
+    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x, ROW), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    let short = galley.elided;
+    ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, color);
+    if short { response.on_hover_text(text) } else { response }
 }
 
 pub fn apply(ctx: &Context) {
@@ -67,11 +86,14 @@ pub fn apply(ctx: &Context) {
         fonts.font_data.insert(name.clone(), FontData::from_owned(bytes).into());
         Some(name)
     };
-    let (text, icons) = (load(&["segoeui.ttf"]), load(&["SegoeIcons.ttf", "segmdl2.ttf"]));
+    let (text, strong) = (load(&["segoeui.ttf"]), load(&["seguisb.ttf"]));
+    let icons = load(&["SegoeIcons.ttf", "segmdl2.ttf"]);
     let standard = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
     standard.splice(0..0, text);
     let icons = icons.into_iter().chain(standard.clone()).collect();
+    let strong = strong.into_iter().chain(standard.clone()).collect();
     fonts.families.insert(FontFamily::Name("icons".into()), icons);
+    fonts.families.insert(FontFamily::Name("strong".into()), strong);
     ctx.set_fonts(fonts);
 
     ctx.set_theme(Theme::Dark);
@@ -95,7 +117,7 @@ pub fn apply(ctx: &Context) {
         v.faint_bg_color = CARD;
         v.weak_text_color = Some(MUTED);
         v.error_fg_color = DANGER;
-        v.selection.bg_fill = WAX.gamma_multiply(0.3);
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.3);
         v.selection.stroke = Stroke::new(1.0_f32, TEXT);
         let w = &mut v.widgets;
         w.noninteractive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
@@ -143,6 +165,15 @@ pub fn button(ui: &mut Ui, icon: &str, name: &str) -> Response {
     response
 }
 
+pub fn primary(ui: &mut Ui, enabled: bool, name: &str) -> Response {
+    ui.add_enabled(enabled, Button::new(RichText::new(name).color(PAGE)).fill(TEXT))
+}
+
+pub fn divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(13.0, ROW), Sense::hover());
+    ui.painter().vline(rect.center().x, rect.shrink2(vec2(0.0, 6.0)).y_range(), Stroke::new(1.0_f32, HAIRLINE));
+}
+
 pub fn row(ui: &mut Ui, icon: &str, name: &str, meta: &str, indent: f32, selected: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, name));
@@ -173,7 +204,7 @@ pub fn window_icon() -> IconData {
             let hills = y > 22 + (x - 24).abs() || y > 28 + (x - 42).abs();
             rgba.extend(match () {
                 _ if !inside(2) => [0; 4],
-                _ if !inside(8) => WAX.to_array(),
+                _ if !inside(8) => ACCENT.to_array(),
                 _ if !inside(12) => [0; 4],
                 _ if hills => [85, 85, 91, 255],
                 _ => TEXT.to_array(),

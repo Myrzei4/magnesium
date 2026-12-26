@@ -62,6 +62,7 @@ impl App {
     }
 
     pub fn pick(&mut self, list: &[At], i: usize, keys: Modifiers) {
+        self.active = true;
         let here = self.path(list[i]);
         let current = self.path(list[self.selected.min(list.len() - 1)]);
         if keys.shift {
@@ -251,7 +252,7 @@ impl App {
 impl Shelf {
     pub fn inside(&self, area: eframe::egui::Rect) -> Vec<usize> {
         let column = |x: f32| (x / self.tile).floor().clamp(-1.0, self.columns as f32) as isize;
-        let (left, right) = (column(area.left() + 8.0), column(area.right() - 8.0));
+        let (left, right) = (column(area.left() + 2.0), column(area.right() - 2.0));
         let mut out = vec![];
         if self.count == 0 {
             return out;
@@ -259,7 +260,7 @@ impl Shelf {
         for section in self.section_at(area.top())..=self.section_at(area.bottom()) {
             let photos = self.photos(section);
             let row = |y: f32| ((y - self.top(section) - self.head) / self.tile).floor() as isize;
-            let (top, bottom) = (row(area.top() + 8.0).max(0), row(area.bottom() - 8.0).min(photos.len().div_ceil(self.columns) as isize - 1));
+            let (top, bottom) = (row(area.top() + 2.0).max(0), row(area.bottom() - 2.0).min(photos.len().div_ceil(self.columns) as isize - 1));
             for row in top..=bottom {
                 for column in left.max(0)..=right.min(self.columns as isize - 1) {
                     out.extend(Some(photos.start + (row * self.columns as isize + column) as usize).filter(|i| *i < photos.end));
@@ -281,7 +282,7 @@ mod tests {
         let hits = |a: f32, b: f32, c: f32, d: f32| shelf.inside(Rect::from_min_max(pos2(a, b), pos2(c, d)));
         assert_eq!(hits(110.0, 50.0, 290.0, 60.0), [1, 2]);
         assert_eq!(hits(10.0, 50.0, 90.0, 300.0), [0, 3, 4]);
-        assert_eq!(hits(10.0, 50.0, 105.0, 145.0), [0], "поля соседних клеток не в счёт");
+        assert_eq!(hits(10.0, 50.0, 101.0, 141.0), [0], "поля соседних клеток не в счёт");
         assert_eq!(hits(-50.0, -50.0, 900.0, 900.0), [0, 1, 2, 3, 4, 5]);
         assert!(hits(10.0, 5.0, 290.0, 35.0).is_empty() && hits(150.0, 150.0, 290.0, 200.0).is_empty() && hits(310.0, 50.0, 400.0, 60.0).is_empty());
         assert!(Shelf::new([0].into_iter(), 0, 3, 100.0, 0.0).inside(Rect::EVERYTHING).is_empty());

@@ -8,6 +8,7 @@ mod look;
 mod ora;
 mod library;
 mod repair;
+mod shell;
 mod sketch;
 mod timeline;
 mod twins;
@@ -15,7 +16,7 @@ mod watch;
 
 use crate::lang::{tr, tf};
 use eframe::egui::{self, *};
-use look::{button, icon, icon_button, row};
+use look::{icon, icon_button};
 use library::{file_name, Date, Folder, Order};
 use repair::Failure;
 use timeline::Shelf;
@@ -205,6 +206,8 @@ struct App {
     watch: Option<watch::Watch>,
     picked: HashSet<PathBuf>,
     anchor: Option<PathBuf>,
+    active: bool,
+    said: (Option<String>, f64),
     band: Option<(Vec2, HashSet<PathBuf>)>,
     images: Images,
     monitor: Option<isize>,
@@ -313,6 +316,8 @@ impl App {
             watch: None,
             picked: HashSet::new(),
             anchor: None,
+            active: false,
+            said: (None, 0.0),
             band: None,
             images: Images::new(ctx),
             monitor: None,
@@ -368,6 +373,7 @@ impl App {
         self.watch(ctx);
         self.remember();
         self.drop_group();
+        self.active = false;
         self.folders.clear();
         (self.timeline, self.months) = (vec![], vec![]);
         self.details = None;
@@ -642,6 +648,7 @@ impl App {
             self.want_twins();
         }
         self.drop_group();
+        self.active = false;
         self.restack();
         self.query.clear();
         self.selected = 0;
@@ -653,6 +660,7 @@ impl App {
         self.viewing = on;
         if on {
             self.drop_group();
+            self.active = true;
         }
         if !on {
             (self.shown, self.fade) = (None, None);
@@ -835,12 +843,6 @@ impl App {
     fn say(&mut self, result: Result<String, String>) {
         self.report.clear();
         (self.info, self.error) = (result.as_ref().ok().cloned(), result.err());
-    }
-
-    fn reveal(&mut self, (f, p): (usize, usize)) {
-        if let Err(e) = files::reveal(&self.folders[f].photos[p].path) {
-            self.say(Err(tf!("Проводник не открылся: {}", e)));
-        }
     }
 
     fn ask(&mut self, ctx: &Context) {
@@ -1032,142 +1034,7 @@ impl App {
             self.view(false);
         } else if pressed(Key::Escape) {
             self.drop_group();
-        }
-    }
-
-    fn sidebar(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        let at_right = |r: Rect, width: f32| Rect::from_min_max(pos2(r.right() - width, r.top()), r.max);
-        ui.add_enabled_ui(self.picker.is_none(), |ui| {
-            let root = row(ui, icon::LIBRARY, &file_name(&self.root), "", 0.0, false);
-            let place = at_right(root.rect, look::ROW * 2.0);
-            if root.on_hover_text(tf!("{}\nВыбрать другую папку", self.root.display())).clicked() {
-                self.pick_folder(tr("Папка с фото"), ui.ctx());
-            }
-            let mut ui = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center)));
-            ui.spacing_mut().item_spacing.x = 0.0;
-            if icon_button(&mut ui, icon::RESCAN, tr("Обновить"), "F5").clicked() {
-                self.rescan(ui.ctx());
-            }
-            if icon_button(&mut ui, icon::SETTINGS, tr("Настройки"), "Ctrl+,").clicked() {
-                self.settings = true;
-            }
-        });
-        let search = Id::new("search"); // постоянный номер: иначе с появлением крестика поле потеряет курсор
-        let focused = ui.memory(|m| m.has_focus(search));
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), look::ROW), Sense::hover());
-        let line = if focused { look::SECONDARY } else { look::HAIRLINE };
-        ui.painter().rect(rect, 8.0, look::RAISED, Stroke::new(1.0_f32, line), StrokeKind::Inside);
-        ui.painter().text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, icon::SEARCH, look::icons(16.0), look::MUTED);
-        let layout = Layout::right_to_left(Align::Center);
-        let inner = Rect::from_min_max(rect.min + vec2(28.0, 0.0), rect.max);
-        ui.scope_builder(UiBuilder::new().max_rect(inner).layout(layout), |ui| {
-            let clear = !self.query.is_empty() && icon_button(ui, icon::CLOSE, tr("Отменить поиск"), "Esc").clicked();
-            if self.query.is_empty() && !focused {
-                ui.add_space(8.0);
-                ui.label(RichText::new("Ctrl+F").small().color(look::MUTED));
-            }
-            let field = TextEdit::singleline(&mut self.query).id(search).frame(false).hint_text(tr("Поиск"));
-            let field = ui.add(field.desired_width(f32::INFINITY)).on_hover_text(tr("По именам файлов и папок и по дате съёмки:\n2019, июль 2019, 3 июля, 03.07.2019\n2018–2020, июнь–август 2019, с 3 по 15 июля"));
-            if std::mem::take(&mut self.find) {
-                field.request_focus();
-            }
-            let mut changed = field.changed();
-            let ours = field.has_focus() || field.lost_focus(); // не внутри input_mut: взаимная блокировка
-            let (done, cancel) = ui.input_mut(|i| {
-                let mut key = |k| ours && i.consume_key(Modifiers::NONE, k);
-                (key(Key::Enter) | key(Key::ArrowDown), key(Key::Escape))
-            });
-            if done || cancel {
-                field.surrender_focus();
-            }
-            if cancel || clear {
-                self.query.clear();
-                changed = true;
-            }
-            if changed {
-                self.drop_group();
-                self.selected = 0;
-                self.view(false);
-            }
-        });
-        let was = self.order;
-        let mut order = was;
-        let shown = if self.on_timeline() { self.timeline_order() } else { was };
-        let name = ORDERS.iter().find(|o| o.0 == shown).map_or("", |o| tr(o.1));
-        let reading = if was != Order::Name && self.dates.is_some() { tr("читаю даты") } else { "" };
-        let sort = row(ui, icon::SORT, &tf!("Порядок: {}", name), reading, 0.0, false);
-        Popup::menu(&sort).show(|ui| {
-            ui.set_width(200.0);
-            for (value, name) in ORDERS.into_iter().filter(|o| o.0 != Order::Name || !self.on_timeline()) {
-                if row(ui, if value == shown { icon::CHECK } else { "" }, tr(name), "", 0.0, false).clicked() {
-                    order = value;
-                }
-            }
-        });
-        if order != was {
-            self.set_order(order);
-        }
-        ui.add_enabled_ui(!self.list().is_empty(), |ui| {
-            let show = row(ui, icon::SLIDESHOW, tr("Слайд-шоу"), "", 0.0, false);
-            let place = at_right(show.rect, 48.0).shrink2(vec2(4.0, 4.0));
-            if show.on_hover_text(tr("С выбранного фото, Ctrl+4")).clicked() {
-                self.start_show(ui.ctx());
-            }
-            let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
-            ui.spacing_mut().button_padding = vec2(4.0, 0.0);
-            ui.spacing_mut().interact_size.y = place.height();
-            let seconds = DragValue::new(&mut self.interval).range(1.0..=60.0).speed(0.1).fixed_decimals(0).suffix(tr(" с"));
-            ui.put(place, seconds).on_hover_text(tr("Сколько секунд показывать фото. Потяните или щёлкните, чтобы ввести"));
-        });
-        let stars = self.folders.iter().flat_map(|f| &f.photos).filter(|p| p.starred).count();
-        let total: usize = self.folders.iter().map(|f| f.photos.len()).sum();
-        let lane = row(ui, icon::TIMELINE, tr("Лента по датам"), &total.to_string(), 0.0, self.on_timeline());
-        if lane.on_hover_text(tr("Все фото из всех папок по месяцам")).clicked() {
-            self.show_place(Place::Timeline);
-        }
-        let starred = self.place == Place::Starred && !self.searching();
-        if row(ui, icon::STAR, tr("Со звёздочкой"), &stars.to_string(), 0.0, starred).clicked() {
-            self.show_place(Place::Starred);
-        }
-        let twins = row(ui, icon::TWINS, tr("Дубликаты"), "", 0.0, self.on_twins());
-        if twins.on_hover_text(tr("Одинаковые файлы и похожие снимки из всех папок")).clicked() {
-            self.show_place(Place::Twins);
-        }
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            ui.set_height(16.0);
-            ui.add_space(8.0);
-            ui.label(RichText::new(tr("Папки")).small().color(look::MUTED));
-        });
-        let (mut chosen, mut check) = (None, None);
-        ScrollArea::vertical().auto_shrink(false).show_rows(ui, look::ROW, self.folders.len(), |ui, rows| {
-            for i in rows {
-                let f = &self.folders[i];
-                let depth = f.path.strip_prefix(&self.root).map_or(0, |p| p.components().count());
-                let selected = self.place == Place::Folder(i) && !self.searching();
-                let row = row(ui, icon::FOLDER, &file_name(&f.path), &f.photos.len().to_string(), depth.saturating_sub(1) as f32 * 16.0, selected);
-                row.context_menu(|ui| {
-                    ui.set_width(280.0);
-                    let free = self.repair.is_none() && f.photos.iter().any(|p| is_jpeg(&p.path));
-                    ui.add_enabled_ui(free, |ui| {
-                        if look::row(ui, icon::REPAIR, tr("Найти и починить повреждённые"), "", 0.0, false).clicked() {
-                            check = Some(i);
-                            ui.close();
-                        }
-                    });
-                });
-                if row.on_hover_text(f.path.to_string_lossy()).clicked() {
-                    chosen = Some(Place::Folder(i));
-                }
-            }
-        });
-        if let Some(f) = check {
-            self.show_place(Place::Folder(f));
-            self.start_repair(f, None, ui.ctx());
-        }
-        if let Some(place) = chosen {
-            self.show_place(place);
+            self.active = false;
         }
     }
 
@@ -1182,17 +1049,21 @@ impl App {
         let response = ui.interact(rect, id, Sense::click());
         let name = file_name(&path);
         response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, chosen, &name));
-        let area = rect.shrink(8.0);
+        let area = rect.shrink(2.0);
+        let whole = self.on_twins();
         let image = self.images.get(&path, Size::Thumb);
         let place = match &image {
-            Some(Some(t)) => fit(t.turned(turns), area, 1.0),
+            Some(Some(t)) if whole => {
+                let place = fit(t.turned(turns), area, 1.0);
+                place.translate(vec2(0.0, area.top() - place.top()))
+            }
             _ => area,
         };
-        let star_rect = Rect::from_min_size(place.right_top() + vec2(-28.0, 4.0), Vec2::splat(24.0));
+        let star_rect = Rect::from_min_size(place.right_top() + vec2(-32.0, 8.0), Vec2::splat(24.0));
         let star = ui.interact(star_rect, id.with("star"), Sense::click());
         star.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, starred, tr("Звёздочка")));
 
-        let check_rect = Rect::from_min_size(place.left_top() + Vec2::splat(4.0), Vec2::splat(24.0));
+        let check_rect = Rect::from_min_size(place.left_top() + Vec2::splat(8.0), Vec2::splat(24.0));
         let check = (!self.viewing).then(|| ui.interact(check_rect, id.with("check"), Sense::click()));
         if let Some(check) = &check {
             check.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, grouped && chosen, tr("Выбрать")));
@@ -1200,29 +1071,35 @@ impl App {
 
         let painter = ui.painter();
         match &image {
-            Some(Some(t)) => draw(painter, &t.texture, place, turns, 1.0),
+            Some(Some(t)) => {
+                let size = t.turned(turns);
+                let part = if whole { Vec2::splat(1.0) } else { Vec2::splat(size.min_elem()) / size };
+                let from = (Vec2::splat(1.0) - part) * vec2(0.5, 0.35);
+                draw_rounded(painter, &t.texture, place, Rect::from_min_size(from.to_pos2(), part), turns);
+            }
             Some(None) => {
-                painter.rect_filled(area, 4.0, look::CARD);
+                painter.rect_filled(area, ROUND, look::CARD);
                 painter.text(area.center(), Align2::CENTER_CENTER, tr("Не читается"), FontId::proportional(12.0), look::MUTED);
             }
             None => {
-                painter.rect_filled(area, 4.0, look::CARD);
+                painter.rect_filled(area, ROUND, look::CARD);
             }
         }
         if chosen {
-            painter.rect_stroke(place.expand(3.0), 4.0, Stroke::new(2.0_f32, look::WAX), StrokeKind::Outside);
+            painter.rect_stroke(place.shrink(3.0), ROUND - 3.0, Stroke::new(1.5_f32, look::PAGE), StrokeKind::Inside);
+            painter.rect_stroke(place, ROUND, Stroke::new(3.0_f32, look::ACCENT), StrokeKind::Inside);
         } else if response.hovered() {
-            painter.rect_stroke(place.expand(3.0), 4.0, Stroke::new(1.0_f32, look::MUTED), StrokeKind::Outside);
+            painter.rect_filled(place, ROUND, Color32::from_white_alpha(14));
         }
         let over = response.hovered() || star.hovered() || check.as_ref().is_some_and(|c| c.hovered());
         if grouped && chosen {
-            painter.circle_filled(check_rect.center(), 11.0, look::WAX);
+            painter.circle_filled(check_rect.center(), 11.0, look::ACCENT);
             painter.text(check_rect.center(), Align2::CENTER_CENTER, icon::CHECK, look::icons(12.0), look::PAGE);
         } else if over && check.is_some() {
             painter.circle(check_rect.center(), 11.0, Color32::from_black_alpha(150), Stroke::new(1.5_f32, look::TEXT));
         }
         if starred || over {
-            let (glyph, color) = if starred { (icon::STARRED, look::WAX) } else { (icon::STAR, look::TEXT) };
+            let (glyph, color) = if starred { (icon::STARRED, look::ACCENT) } else { (icon::STAR, look::TEXT) };
             painter.circle_filled(star_rect.center(), 12.0, Color32::from_black_alpha(150));
             painter.text(star_rect.center(), Align2::CENTER_CENTER, glyph, look::icons(14.0), color);
         }
@@ -1235,15 +1112,27 @@ impl App {
         }
         let name = if twin.is_some() { path.to_string_lossy().into_owned() } else { name };
         let out = (response.clicked(), response.double_clicked(), star.clicked(), check.is_some_and(|c| c.clicked()));
+        if response.secondary_clicked() && !self.viewing && !self.picked.contains(&path) {
+            self.drop_group();
+            (self.selected, self.active) = (index, true);
+        }
+        if !self.viewing {
+            response.context_menu(|ui| {
+                let group = self.targets(&self.list());
+                self.menu(ui, &group, true);
+            });
+        }
         response.on_hover_text(name);
         out
     }
 
-    fn layout(&self, count: usize, columns: usize) -> Shelf {
+    fn layout(&self, count: usize, width: f32) -> Shelf {
+        let columns = (width / self.tile).max(1.0) as usize;
+        let tile = (width / columns as f32).floor();
         if self.on_timeline() || self.on_twins() {
-            Shelf::new(self.months.iter().map(|m| m.0), count, columns, self.tile, HEAD)
+            Shelf::new(self.months.iter().map(|m| m.0), count, columns, tile, HEAD)
         } else {
-            Shelf::new([0].into_iter(), count, columns, self.tile, 0.0)
+            Shelf::new([0].into_iter(), count, columns, tile, 0.0)
         }
     }
 
@@ -1300,7 +1189,7 @@ impl App {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let y = place(offset).min(rect.bottom() - 2.0);
-        painter.rect_filled(Rect::from_min_size(pos2(rect.left() + 8.0, y), vec2(rect.width() - 8.0, 2.0)), 1.0, look::WAX);
+        painter.rect_filled(Rect::from_min_size(pos2(rect.left() + 8.0, y), vec2(rect.width() - 8.0, 2.0)), 1.0, look::ACCENT);
     }
 
     fn grid(&mut self, ui: &mut Ui, list: &[(usize, usize)], layout: &Shelf) {
@@ -1316,7 +1205,7 @@ impl App {
             area = area.scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden);
         }
         if std::mem::take(&mut self.reveal) {
-            let (offset, height) = self.grid;
+            let (offset, height) = (self.grid.0, self.grid.1 - shell::PILL);
             let top = layout.row_top(self.selected);
             area = area.vertical_scroll_offset(offset.min(top - head).max(top + tile - height).max(0.0));
         }
@@ -1327,7 +1216,7 @@ impl App {
         let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
         let out = area.show_viewport(&mut ui, |ui, view| {
             ui.set_width(ui.available_width());
-            ui.set_height(layout.height);
+            ui.set_height(layout.height + shell::PILL);
             let origin = ui.max_rect().min;
             let band = self.drag_band(ui, list, layout, view);
             let shown = layout.section_at(view.min.y)..=layout.section_at(view.max.y);
@@ -1346,16 +1235,16 @@ impl App {
                 }
             }
             if let Some(band) = band {
-                ui.painter().rect(band, 2.0, look::WAX.gamma_multiply(0.15), Stroke::new(1.0_f32, look::WAX), StrokeKind::Inside);
+                ui.painter().rect(band, 2.0, look::ACCENT.gamma_multiply(0.15), Stroke::new(1.0_f32, look::ACCENT), StrokeKind::Inside);
             }
             for section in shown.filter(|_| head > 0.0) {
                 let y = layout.top(section).max(view.min.y.min(layout.top(section + 1) - head));
                 let rect = Rect::from_min_size(origin + vec2(0.0, y), vec2(ui.available_width(), head));
                 let painter = ui.painter();
                 painter.rect_filled(rect.with_min_y(rect.top() - 8.0), 0.0, look::PAGE);
-                let title = painter.text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, self.month_name(section), FontId::proportional(18.0), look::TEXT);
+                let title = painter.text(rect.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, self.month_name(section), look::strong(16.0), look::TEXT);
                 let count = tf!("{} фото", layout.photos(section).len());
-                painter.text(title.right_center() + vec2(12.0, 2.0), Align2::LEFT_CENTER, count, FontId::proportional(12.0), look::MUTED);
+                painter.text(title.right_center() + vec2(10.0, 1.0), Align2::LEFT_CENTER, count, FontId::proportional(12.0), look::MUTED);
             }
         });
         self.grid = (out.state.offset.y, out.inner_rect.height());
@@ -1379,6 +1268,7 @@ impl App {
         let back = ui.interact(area, ui.id().with("band"), Sense::click_and_drag());
         if back.clicked() {
             self.drop_group();
+            self.active = false;
         }
         if back.drag_started_by(PointerButton::Primary) {
             let start = ui.input(|i| i.pointer.press_origin())? - origin;
@@ -1459,7 +1349,7 @@ impl App {
 
     fn filmstrip(&mut self, ui: &mut Ui, list: &[(usize, usize)]) {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let side = 84.0;
+        let side = 72.0;
         let mut area = ScrollArea::horizontal().auto_shrink(false);
         if std::mem::take(&mut self.reveal) {
             let x = (self.selected as f32 + 0.5) * side - ui.available_width() / 2.0;
@@ -1680,6 +1570,34 @@ fn draw(painter: &Painter, texture: &TextureHandle, rect: Rect, turns: u8, alpha
     painter.add(mesh);
 }
 
+const ROUND: f32 = 6.0;
+
+fn draw_rounded(painter: &Painter, texture: &TextureHandle, rect: Rect, part: Rect, turns: u8) {
+    let corners = turned_uv(turns);
+    let uv = |p: Pos2| {
+        let seen = part.min + (p - rect.min) / rect.size() * part.size();
+        corners[0] + (corners[1] - corners[0]) * seen.x + (corners[3] - corners[0]) * seen.y
+    };
+    const STEPS: usize = 6;
+    let mut mesh = Mesh::with_texture(texture.id());
+    let inner = rect.shrink(ROUND);
+    for (k, center) in [inner.right_bottom(), inner.left_bottom(), inner.left_top(), inner.right_top()].into_iter().enumerate() {
+        for step in 0..=STEPS {
+            let way = Vec2::angled((k as f32 + step as f32 / STEPS as f32) * std::f32::consts::FRAC_PI_2);
+            for (far, color) in [(ROUND - 0.5, Color32::WHITE), (ROUND + 0.5, Color32::TRANSPARENT)] {
+                let pos = center + way * far;
+                mesh.vertices.push(epaint::Vertex { pos, uv: uv(pos), color });
+            }
+        }
+    }
+    let n = mesh.vertices.len() as u32;
+    for i in (0..n).step_by(2) {
+        let next = (i + 2) % n;
+        mesh.indices.extend([0, i, next, i, i + 1, next, next, i + 1, next + 1]);
+    }
+    painter.add(mesh);
+}
+
 fn fit(size: Vec2, area: Rect, limit: f32) -> Rect {
     let k = (area.width() / size.x).min(area.height() / size.y).min(limit);
     Rect::from_center_size(area.center(), size * k.max(0.0))
@@ -1714,192 +1632,44 @@ impl App {
         }
 
         if !self.viewing {
-            SidePanel::left("library").default_width(264.0).frame(egui::Frame::NONE.fill(look::SIDEBAR).inner_margin(12)).show(ctx, |ui| self.sidebar(ui));
+            SidePanel::left("places").default_width(232.0).frame(egui::Frame::NONE.fill(look::SIDEBAR).inner_margin(12)).show(ctx, |ui| self.sidebar(ui));
+            let bar = egui::Frame::NONE.fill(look::PAGE).inner_margin(Margin { left: 16, right: 12, top: 12, bottom: 8 });
+            TopBottomPanel::top("top").frame(bar).exact_height(52.0).show_separator_line(false).show(ctx, |ui| self.top_bar(ui));
         }
         let list = self.list();
         self.selected = self.selected.min(list.len().saturating_sub(1));
         self.details_panel(ctx, &list);
         let scale = if self.on_timeline() { SCALE } else { 0.0 };
-        let columns = ((ctx.available_rect().width() - 16.0 - scale) / self.tile).max(1.0) as usize;
-        self.keys(ctx, &list, &self.layout(list.len(), columns));
+        let width = ctx.available_rect().width() - 24.0 - scale;
+        self.keys(ctx, &list, &self.layout(list.len(), width));
         let list = self.list();
         self.selected = self.selected.min(list.len().saturating_sub(1));
         if list.is_empty() {
             self.viewing = false;
         }
         self.settle(&list);
-        let group = self.targets(&list);
-        let single = self.picked.is_empty();
         self.read_dates(ctx, &list);
         self.check_damage(ctx, &list);
 
-        let bar = egui::Frame::NONE.fill(look::PAGE).inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 8 });
-        TopBottomPanel::bottom("status").frame(bar).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.horizontal(|ui| {
-                ui.set_height(20.0);
-                ui.spacing_mut().interact_size.y = 20.0;
-                ui.spacing_mut().item_spacing.x = 16.0;
-                ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
-                if !single {
-                    ui.label(tf!("Выбрано фото: {}", group.len()));
-                } else if let Some(&(f, p)) = list.get(self.selected) {
-                    let photo = &self.folders[f].photos[p];
-                    if photo.starred {
-                        ui.label(RichText::new(icon::STARRED).font(look::icons(14.0)).color(look::WAX));
-                    }
-                    ui.label(file_name(&photo.path));
-                    ui.label(RichText::new(tf!("{} из {}", self.selected + 1, list.len())).color(look::SECONDARY));
-                    if let Some(date) = &photo.date {
-                        ui.label(RichText::new(date.to_string()).color(look::SECONDARY));
-                    }
-                }
-                if let Some(e) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
-                } else if let Some(info) = &self.info {
-                    let label = ui.label(info);
-                    if !self.report.is_empty() {
-                        label.on_hover_text(&self.report);
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.add_space(-8.0);
-                let gap = |ui: &mut Ui| ui.add_space(12.0);
-                if self.viewing {
-                    if icon_button(ui, icon::BACK, tr("К папке"), "Esc").clicked() {
-                        self.view(false);
-                    }
-                    gap(ui);
-                }
-                if !single {
-                    if icon_button(ui, icon::CLOSE, tr("Снять выбор"), "Esc").clicked() {
-                        self.drop_group();
-                    }
-                    gap(ui);
-                }
-                if !group.is_empty() {
-                    if icon_button(ui, icon::LEFT, tr("Повернуть влево"), "Ctrl+Shift+R").clicked() {
-                        self.rotate(&group, 3);
-                    }
-                    if icon_button(ui, icon::RIGHT, tr("Повернуть вправо"), "Ctrl+R").clicked() {
-                        self.rotate(&group, 1);
-                    }
-                    gap(ui);
-                }
-                if let Some(&at) = list.get(self.selected) {
-                    if !single {
-                        if icon_button(ui, icon::STAR, tr("Отметить звёздочкой"), tr("Пробел. Поставить звёздочку, а если она есть у всех, снять")).clicked() {
-                            self.toggle_star(&group);
-                        }
-                    } else if button(ui, icon::DRAW, tr("Рисовать")).on_hover_text(tr("D. Кисть, фигуры, текст")).clicked() {
-                        self.start_sketch(at);
-                    }
-                    if single && button(ui, icon::CROP, tr("Править")).on_hover_text(tr("E. Обрезка, горизонт, свет и цвет")).clicked() {
-                        self.start_edit(at, ctx);
-                    }
-                    gap(ui);
-                    if icon_button(ui, icon::COPY, tr("Копировать"), tr("Ctrl+C. Файл можно вставить в папку, письмо или чат")).clicked() {
-                        self.copy(&group);
-                    }
-                    ui.add_enabled_ui(self.can_transfer(), |ui| {
-                        for (glyph, name, moving) in [(icon::COPY_TO, tr("Скопировать в папку"), false), (icon::MOVE_TO, tr("Переместить в папку"), true)] {
-                            if icon_button(ui, glyph, name, "").clicked() {
-                                self.ask_where(&group, moving, ctx);
-                            }
-                        }
-                    });
-                    if single && icon_button(ui, icon::REVEAL, tr("Показать в проводнике"), "Ctrl+E").clicked() {
-                        self.reveal(at);
-                    }
-                    if icon_button(ui, icon::INFO, tr("Сведения о снимке"), "I").clicked() {
-                        self.details_open = !self.details_open;
-                    }
-                    ui.scope(|ui| {
-                        ui.visuals_mut().widgets.hovered.fg_stroke.color = look::DANGER;
-                        if icon_button(ui, icon::DELETE, tr("Удалить в корзину"), "Delete").clicked() {
-                            self.asking = Some(group.iter().map(|&at| self.path(at)).collect());
-                        }
-                    });
-                    if self.viewing {
-                        gap(ui);
-                        if icon_button(ui, icon::SLIDESHOW, tr("Слайд-шоу"), "Ctrl+4").clicked() {
-                            self.start_show(ctx);
-                        }
-                    }
-                }
-                if self.on_twins() && !self.viewing && !self.extras(&list).is_empty() {
-                    gap(ui);
-                    let hint = tr("Выберет одинаковые файлы, кроме одного из каждого набора. Похожие снимки не трогает");
-                    if button(ui, icon::TWINS, tr("Выбрать лишние копии")).on_hover_text(hint).clicked() {
-                        self.pick_extras(&list);
-                    }
-                }
-                gap(ui);
-                if let Some(job) = &self.transfer {
-                    ui.spinner();
-                    ui.label(if job.moving { tr("Перемещаю…") } else { tr("Копирую…") });
-                } else if let Some(job) = &self.repair {
-                    ui.spinner();
-                    if job.whole {
-                        ui.label(tf!("Проверяю папку: {} из {}, исправлено: {}", job.done, job.total, job.saved.len()));
-                        if ui.button(tr("Стоп")).clicked() {
-                            job.stop.store(true, Relaxed);
-                        }
-                    } else {
-                        ui.label(tr("Чиню…"));
-                    }
-                } else {
-                    let damaged = |p: &library::Photo| self.damage.get(&p.path) == Some(&true);
-                    let one = list.get(self.selected).copied().filter(|&(f, p)| damaged(&self.folders[f].photos[p]));
-                    let folder = if let Place::Folder(f) = self.place { Some(f) } else { None };
-                    let folder = folder.filter(|&f| !self.viewing && !self.searching() && self.folders.get(f).is_some_and(|x| x.photos.iter().any(damaged)));
-                    let hint = tr("Файл повреждён. Сохранить рядом исправленную копию, оригинал не меняется");
-                    if let Some((f, p)) = one {
-                        if button(ui, icon::REPAIR, tr("Починить")).on_hover_text(hint).clicked() {
-                            self.start_repair(f, Some(p), ctx);
-                        }
-                    }
-                    let hint = tr("В этой папке есть повреждённые фото. Проверить все JPEG и сохранить рядом исправленные копии, оригиналы не меняются");
-                    if let Some(f) = folder.filter(|_| self.repair.is_none()) {
-                        if button(ui, icon::REPAIR, tr("Починить папку")).on_hover_text(hint).clicked() {
-                            self.start_repair(f, None, ctx);
-                        }
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if !self.viewing {
-                        ui.spacing_mut().interact_size.y = 20.0;
-                        let size = Slider::new(&mut self.tile, 96.0..=256.0).show_value(false);
-                        ui.add(size).on_hover_text(tr("Размер миниатюр"));
-                    }
-                    if self.dates.is_some() && (self.on_timeline() || self.searching_dates()) {
-                        let left = self.folders.iter().flat_map(|f| &f.photos).filter(|p| p.date.is_none()).count();
-                        ui.add_space(12.0);
-                        ui.label(RichText::new(tf!("Читаю даты, осталось: {}", left)).color(look::SECONDARY));
-                        ui.spinner();
-                    }
-                    if let Some((done, total)) = self.twins_progress().filter(|_| self.on_twins()) {
-                        ui.add_space(12.0);
-                        ui.label(RichText::new(tf!("Сравниваю фото: {} из {}", done, total)).color(look::SECONDARY));
-                        ui.spinner();
-                    }
-                    if self.scan.is_some() {
-                        ui.add_space(12.0);
-                        ui.label(RichText::new(tf!("Ищу фото, папок: {}", self.folders.len())).color(look::SECONDARY));
-                        ui.spinner();
-                    }
-                });
-            });
-        });
-
         if self.viewing {
             let frame = egui::Frame::NONE.fill(SHADE);
-            TopBottomPanel::bottom("strip").exact_height(98.0).frame(frame).show(ctx, |ui| self.filmstrip(ui, &list));
-            CentralPanel::default().frame(frame).show(ctx, |ui| self.photo(ui, &list));
+            let bar = frame.inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 });
+            TopBottomPanel::top("photo bar").exact_height(48.0).frame(bar).show_separator_line(false).show(ctx, |ui| self.photo_bar(ui, &list));
+            let list = self.list();
+            if list.is_empty() || !self.viewing || self.sketch.is_some() || self.edit.is_some() {
+                return ctx.request_repaint();
+            }
+            self.selected = self.selected.min(list.len() - 1);
+            TopBottomPanel::bottom("strip").exact_height(88.0).frame(frame.inner_margin(Margin { top: 6, ..Default::default() })).show_separator_line(false).show(ctx, |ui| self.filmstrip(ui, &list));
+            let area = CentralPanel::default().frame(frame).show(ctx, |ui| {
+                let area = ui.max_rect();
+                self.photo(ui, &list);
+                area
+            }).inner;
+            self.toast(ctx, area, false);
         } else {
-            CentralPanel::default().frame(egui::Frame::NONE.fill(look::PAGE).inner_margin(Margin::same(8))).show(ctx, |ui| {
+            let area = CentralPanel::default().frame(egui::Frame::NONE.fill(look::PAGE).inner_margin(Margin { left: 14, right: 8, top: 4, bottom: 0 })).show(ctx, |ui| {
+                let area = ui.max_rect();
                 if list.is_empty() {
                     let text = match (self.scan.is_some(), self.place) {
                         (true, _) => tr("Ищу фотографии…"),
@@ -1912,9 +1682,14 @@ impl App {
                     };
                     ui.centered_and_justified(|ui| ui.label(RichText::new(text).color(look::SECONDARY)));
                 } else {
-                    self.grid(ui, &list, &self.layout(list.len(), columns));
+                    self.grid(ui, &list, &self.layout(list.len(), width));
                 }
-            });
+                area
+            }).inner;
+            let list = self.list();
+            let group = self.targets(&list);
+            self.toast(ctx, area, !group.is_empty() && (self.active || group.len() > 1));
+            self.pill(ctx, area, &group);
         }
         self.ask(ctx);
         self.settings_window(ctx);
@@ -1974,7 +1749,9 @@ mod tests {
     fn press(app: &mut App, ctx: &Context, time: f64, name: &str) {
         ctx.enable_accesskit();
         let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0)));
-        let out = ctx.run(RawInput { screen_rect, time: Some(time - 0.01), max_texture_side: Some(8192), ..Default::default() }, |ctx| app.frame(ctx));
+        let mut run = || ctx.run(RawInput { screen_rect, time: Some(time - 0.01), max_texture_side: Some(8192), ..Default::default() }, |ctx| app.frame(ctx));
+        run();
+        let out = run();
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
         let node = nodes.iter().find(|n| n.1.label() == Some(name)).unwrap_or_else(|| panic!("нет кнопки «{name}»"));
         let b = node.1.bounds().unwrap();
@@ -2100,7 +1877,8 @@ mod tests {
 
     #[test]
     fn sorts_by_date() {
-        let dir = std::env::temp_dir().join(format!("viewer-dates-{}", std::process::id()));
+        let id: String = std::process::id().to_string().bytes().map(|b| (b + 49) as char).collect();
+        let dir = std::env::temp_dir().join(format!("viewer-dates-{id}"));
         std::fs::create_dir_all(&dir).unwrap();
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
         let dated = std::fs::read(data.join("dated.jpg")).unwrap();
@@ -2128,7 +1906,7 @@ mod tests {
         app.set_order(Order::NewFirst);
         assert_eq!((names(&app).as_str(), app.selected), ("1.jpg 3.jpg 10.jpg 2.jpg", 1));
         step(&mut app, &ctx, 1.0, vec![]);
-        press(&mut app, &ctx, 1.1, "Порядок: сначала новые");
+        press(&mut app, &ctx, 1.1, "Вид");
         press(&mut app, &ctx, 1.3, "сначала старые");
         assert_eq!(names(&app), "2.jpg 3.jpg 10.jpg 1.jpg");
         app.set_order(Order::NewFirst);
@@ -2179,7 +1957,7 @@ mod tests {
         let ctx = Context::default();
         let (dir, mut app) = library("search", &["море.jpg", "2019 Крым/IMG_1.jpg", "2019 Крым/IMG_2.jpg", "2020 Дом/IMG_1.jpg", "2020 Дом/Крыша.jpg"], &ctx);
         let names = |app: &App| app.list().iter().map(|&(f, p)| file_name(&app.folders[f].photos[p].path)).collect::<Vec<_>>().join(" ");
-        let panel = || egui::containers::panel::PanelState::load(&ctx, Id::new("library")).unwrap().rect.width();
+        let panel = || egui::containers::panel::PanelState::load(&ctx, Id::new("places")).unwrap().rect.width();
         let width = panel();
         app.selected = 0;
         step(&mut app, &ctx, 1.0, key(Key::F, Modifiers::COMMAND));
@@ -2319,9 +2097,11 @@ mod tests {
         settle(&mut app);
         assert_eq!((names(&app).as_str(), months(&app).as_str()), ("25314", "0 2020:01, 2 2015:04, 3 2015:03"));
         app.show_place(Place::Folder(0));
-        press(&mut app, &ctx, 50.0, "Лента по датам");
+        press(&mut app, &ctx, 50.0, "Все фото");
         assert!(app.on_timeline());
-        press(&mut app, &ctx, 51.0, "Сведения о снимке");
+        app.active = true;
+        press(&mut app, &ctx, 51.0, "Ещё");
+        press(&mut app, &ctx, 51.5, "Сведения о снимке");
         assert!(app.details_open);
         press(&mut app, &ctx, 52.0, "Закрыть сведения");
         assert!(!app.details_open);
@@ -2364,7 +2144,7 @@ mod tests {
         press(&mut app, &ctx, 2.0, "Done");
         assert!(!app.settings);
         assert_eq!(cyrillic(&labels(&mut app, &ctx, 2.5)), Vec::<String>::new());
-        app.selected = 0;
+        app.active = true;
         press(&mut app, &ctx, 3.0, "Draw");
         let open = |app: &mut App, name: &str| {
             for _ in 0..500 {
@@ -2513,7 +2293,7 @@ mod tests {
             assert_eq!(names(&app), want, "шаг {i}");
         }
         assert!(app.picked.is_empty());
-        let at = |i: usize| pos2(360.0 + i as f32 * 160.0, 90.0);
+        let at = |i: usize| pos2(340.0 + i as f32 * 188.0, 150.0);
         let mouse = |app: &mut App, time: f64, pos: Pos2, pressed: bool, modifiers: Modifiers| {
             step(app, &ctx, time, vec![Event::PointerMoved(pos)]);
             step(app, &ctx, time + 0.02, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }]);
@@ -2533,7 +2313,7 @@ mod tests {
         step(&mut app, &ctx, 21.0, key(Key::R, Modifiers::COMMAND));
         step(&mut app, &ctx, 21.1, key(Key::Space, Modifiers::NONE));
         assert_eq!(app.folders[0].photos.iter().map(|p| (p.turns, p.starred)).collect::<Vec<_>>(), [(1, true), (1, true), (1, true), (0, false), (0, false)]);
-        press(&mut app, &ctx, 22.0, "Отметить звёздочкой");
+        press(&mut app, &ctx, 22.0, "Убрать звёздочку");
         press(&mut app, &ctx, 23.0, "Повернуть вправо");
         assert!(app.folders[0].photos[..3].iter().all(|p| p.turns == 2 && !p.starred), "{:?}", app.error);
 
@@ -2587,7 +2367,7 @@ mod tests {
     #[test]
     fn edits_and_saves_copy() {
         let ctx = Context::default();
-        let (dir, mut app) = library("edit", &["1.png"], &ctx);
+        let (dir, mut app) = library("crop", &["1.png"], &ctx);
         let photo = ColorImage::filled([300, 200], Color32::from_rgb(90, 120, 60));
         let path = dir.join("1.png");
         overwrite(&path, &image::encode(&photo, false, &path).unwrap());
@@ -2635,6 +2415,7 @@ mod tests {
         overwrite(&path, &image::encode(&photo, false, &path).unwrap());
         app.images.cache.clear();
         let original = std::fs::read(&path).unwrap();
+        app.active = true;
         press(&mut app, &ctx, 1.0, "Рисовать");
         for _ in 0..500 {
             step(&mut app, &ctx, 1.2, vec![]);
@@ -2651,7 +2432,8 @@ mod tests {
             let out = ctx.run(RawInput { screen_rect, time: Some(1.5), max_texture_side: Some(8192), ..Default::default() }, |ctx| app.frame(ctx));
             let nodes = out.platform_output.accesskit_update.unwrap().nodes;
             let b = nodes.iter().find(|n| n.1.label() == Some("Холст")).expect("холст не открылся").1.bounds().unwrap();
-            pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0)
+            let canvas = Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32));
+            shell::above_pill(canvas).center()
         };
         let drag = |app: &mut App, time: f64, from: Vec2, to: Vec2| {
             let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
@@ -2664,10 +2446,13 @@ mod tests {
         for i in 0..7 {
             step(&mut app, &ctx, 2.07 + i as f64 * 0.01, key(Key::CloseBracket, Modifiers::NONE));
         }
-        press(&mut app, &ctx, 2.2, "Чёрный");
+        press(&mut app, &ctx, 2.2, "Цвет");
+        press(&mut app, &ctx, 2.5, "Чёрный");
         drag(&mut app, 3.0, vec2(-100.0, -50.0), vec2(100.0, -50.0));
-        press(&mut app, &ctx, 4.0, "Прямоугольник");
-        press(&mut app, &ctx, 4.2, "Белый");
+        press(&mut app, &ctx, 4.0, "Фигуры");
+        press(&mut app, &ctx, 4.2, "Прямоугольник");
+        press(&mut app, &ctx, 4.4, "Цвет");
+        press(&mut app, &ctx, 4.6, "Белый");
         drag(&mut app, 5.0, vec2(-60.0, 10.0), vec2(60.0, 60.0));
         drag(&mut app, 5.5, vec2(-140.0, -90.0), vec2(140.0, 90.0));
         step(&mut app, &ctx, 6.0, key(Key::Z, Modifiers::COMMAND));
@@ -2739,16 +2524,17 @@ mod tests {
                 thread::sleep(std::time::Duration::from_millis(5));
             }
         };
+        app.active = true;
         checked(&mut app, 4);
         assert!(!labels(&mut app, &ctx, 0.1).iter().any(|l| l.starts_with("Починить")));
         checked(&mut app, 1);
+        step(&mut app, &ctx, 0.2, vec![]);
         assert!(labels(&mut app, &ctx, 0.2).iter().any(|l| l == "Починить"));
         app.selected = 4;
         let run = |app: &mut App, time: f64| {
             step(app, &ctx, time, vec![]);
             step(app, &ctx, time + 0.1, vec![]);
-            press(app, &ctx, time + 0.2, "Починить папку");
-            assert!(app.repair.as_ref().is_some_and(|r| r.whole), "кнопка не нажалась");
+            app.start_repair(0, None, &ctx);
             while app.repair.is_some() {
                 step(app, &ctx, time + 0.5, vec![]);
                 thread::sleep(std::time::Duration::from_millis(5));
@@ -2835,7 +2621,7 @@ mod tests {
         wait(&mut app, 0.0, &|a| a.scan.is_none() && !a.folders.is_empty());
         step(&mut app, &ctx, 0.5, vec![]);
 
-        let second = pos2(490.0, 90.0);
+        let second = pos2(530.0, 150.0);
         click(&mut app, &ctx, 1.0, second);
         assert_eq!((app.selected, app.viewing), (1, false));
         click(&mut app, &ctx, 1.15, second);
@@ -2856,11 +2642,14 @@ mod tests {
         }
         assert!(app.zoom > 1.05, "колесо не приближает: {}", app.zoom);
 
-        let (left, right) = ("Повернуть влево", "Повернуть вправо");
-        for (i, (button, turns)) in [(right, 1), (left, 0), (left, 3), (left, 2), (right, 3)].into_iter().enumerate() {
-            press(&mut app, &ctx, 9.0 + i as f64 * 0.15, button);
+        for (i, turns) in [1, 2, 3].into_iter().enumerate() {
+            press(&mut app, &ctx, 9.0 + i as f64 * 0.15, "Повернуть вправо");
             assert_eq!(app.folders[0].photos[1].turns, turns, "нажатие {i}");
         }
+        press(&mut app, &ctx, 10.0, "Ещё");
+        press(&mut app, &ctx, 10.3, "Повернуть влево");
+        assert_eq!(app.folders[0].photos[1].turns, 2);
+        app.rotate(&[(0, 1)], 1);
         for (modifiers, turns) in [(Modifiers::COMMAND, 0), (Modifiers::COMMAND | Modifiers::SHIFT, 3)] {
             let event = Event::Key { key: Key::R, physical_key: None, pressed: true, repeat: false, modifiers };
             let input = RawInput { time: Some(11.0), events: vec![event], modifiers, ..Default::default() };

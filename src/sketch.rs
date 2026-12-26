@@ -414,6 +414,8 @@ const TOOLS: [(Tool, Key, &str, &str); 11] = [
     (Tool::Blur, Key::U, "Размыть", "U. Обведите лицо или номер"),
 ];
 
+const FIGURES: [Tool; 4] = [Tool::Line, Tool::Arrow, Tool::Frame, Tool::Ellipse];
+
 const COLORS: [(&str, Color32); 9] = [
     ("Красный", Color32::from_rgb(229, 57, 53)),
     ("Оранжевый", Color32::from_rgb(251, 140, 0)),
@@ -435,11 +437,12 @@ pub struct Pen {
     pub advanced: bool,
     layers: bool,
     back: Tool,
+    figure: Tool,
 }
 
 impl Default for Pen {
     fn default() -> Self {
-        Self { tool: Tool::Brush, color: COLORS[0].1, size: 8.0, solid: false, near: 24.0, advanced: false, layers: true, back: Tool::Brush }
+        Self { tool: Tool::Brush, color: COLORS[0].1, size: 8.0, solid: false, near: 24.0, advanced: false, layers: true, back: Tool::Brush, figure: Tool::Arrow }
     }
 }
 
@@ -1163,10 +1166,11 @@ impl App {
             _ => {}
         }
         if !leave {
-            leave = self.sketch_keys(ctx, &mut sketch);
+            let menu = Popup::is_any_open(ctx);
+            leave = !menu && self.sketch_keys(ctx, &mut sketch);
             leave |= self.sketch_bar(ctx, &mut sketch);
             self.sketch_layers(ctx, &mut sketch);
-            leave |= self.sketch_area(ctx, &mut sketch);
+            leave |= self.sketch_area(ctx, &mut sketch, menu);
             leave |= self.sketch_question(ctx, &mut sketch);
             self.images.submit();
         }
@@ -1245,95 +1249,130 @@ impl App {
 
     fn sketch_bar(&mut self, ctx: &Context, sketch: &mut Sketch) -> bool {
         let mut leave = false;
-        let bar = egui::Frame::NONE.fill(look::PAGE).inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 8 });
-        TopBottomPanel::bottom("sketch").frame(bar).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.add_enabled_ui(sketch.saving.is_none() && !sketch.asking, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let main = Button::new(RichText::new(tr("Сохранить")).color(look::PAGE)).fill(look::TEXT);
-                        if ui.add_enabled(sketch.ready(), main).on_hover_text("Ctrl+S").clicked() {
-                            (sketch.asking, sketch.leaving) = (true, false);
-                        }
-                        if sketch.saving.is_some() {
-                            ui.label(RichText::new(tr("Сохраняю…")).color(look::SECONDARY));
-                            ui.spinner();
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
-                            ui.label(crate::file_name(&sketch.path));
-                            match &self.error {
-                                Some(e) => ui.colored_label(look::DANGER, e),
-                                None if sketch.unsaved() => ui.label(RichText::new(tr("Рисунок ещё не сохранён")).color(look::SECONDARY)),
-                                None => ui.label(RichText::new(tr("Рисуйте прямо на фото")).color(look::SECONDARY)),
-                            };
-                        });
-                    });
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.add_space(-8.0);
-                    let group = |ui: &mut Ui| ui.add_space(12.0);
-                    if look::icon_button(ui, icon::BACK, tr("Закончить"), "Esc").clicked() {
-                        leave = self.leave_sketch(sketch);
-                    }
-                    group(ui);
-                    for (back, glyph, name, hint) in [(true, icon::UNDO, tr("Отменить"), "Ctrl+Z"), (false, icon::REDO, tr("Вернуть"), "Ctrl+Y")] {
-                        let steps = if back { &sketch.undo } else { &sketch.redo };
-                        let lifted = back && sketch.picked.as_ref().is_some_and(|p| p.piece.is_some());
-                        let ready = (!steps.is_empty() || lifted) && sketch.text.is_none();
-                        if ui.add_enabled_ui(ready, |ui| look::icon_button(ui, glyph, name, hint)).inner.clicked() {
-                            sketch.undo(back);
-                        }
-                    }
-                    group(ui);
-                    for (tool, _, name, hint) in TOOLS {
-                        if tool_button(ui, tool, tr(name), tr(hint), self.pen.tool == tool).clicked() {
-                            sketch.choose(&mut self.pen, tool);
-                        }
-                    }
-                    let solid = look::toggle(ui, "", tr("Закрашивать фигуры"), tr("F. Прямоугольник и овал целиком, а не контуром"), self.pen.solid);
-                    let ink = if self.pen.solid || solid.hovered() { look::TEXT } else { look::SECONDARY };
-                    ui.painter().rect_filled(Rect::from_center_size(solid.rect.center(), vec2(14.0, 11.0)), 1.0, ink);
-                    if solid.clicked() {
-                        self.pen.solid = !self.pen.solid;
-                    }
-                    group(ui);
-                    for (name, color) in COLORS {
-                        if swatch(ui, tr(name), color, self.pen.color == color).clicked() {
-                            self.pen.color = color;
-                        }
-                    }
-                    ui.add_space(4.0);
-                    let mut rgb = [self.pen.color.r(), self.pen.color.g(), self.pen.color.b()];
-                    let any = ui.scope(|ui| {
-                        ui.spacing_mut().interact_size = vec2(32.0, 20.0);
-                        ui.color_edit_button_srgb(&mut rgb).on_hover_text(tr("Любой цвет"))
-                    });
-                    if any.inner.changed() {
-                        self.pen.color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                    }
-                    group(ui);
-                    ui.scope(|ui| {
-                        ui.spacing_mut().interact_size.y = 20.0;
-                        let (value, range, hint) = match self.pen.tool {
-                            Tool::Fill => (&mut self.pen.near, 1.0..=128.0, tr("Насколько похожие цвета заливать, клавиши [ и ]")),
-                            _ => (&mut self.pen.size, 1.0..=100.0, tr("Толщина линии и размер букв, клавиши [ и ]")),
-                        };
-                        ui.add(Slider::new(value, range).logarithmic(true).show_value(false)).on_hover_text(hint);
-                    });
-                    group(ui);
-                    if self.layered(sketch) && look::toggle(ui, icon::LAYERS, tr("Слои"), "F7", self.pen.layers).clicked() {
-                        self.pen.layers = !self.pen.layers;
-                    }
-                });
-            });
+        let sketch = std::cell::RefCell::new(sketch);
+        let enabled = { let s = sketch.borrow(); s.saving.is_none() && !s.asking };
+        let layered = self.layered(&sketch.borrow());
+        crate::shell::work_bar(ctx, "sketch", enabled, |ui| {
+            let mut sketch = sketch.borrow_mut();
+            if look::primary(ui, sketch.ready(), tr("Сохранить")).on_hover_text("Ctrl+S").clicked() {
+                (sketch.asking, sketch.leaving) = (true, false);
+            }
+            ui.add_space(8.0);
+            if layered && look::toggle(ui, icon::LAYERS, tr("Слои"), "F7", self.pen.layers).clicked() {
+                self.pen.layers = !self.pen.layers;
+            }
+            for (back, glyph, name, hint) in [(false, icon::REDO, tr("Вернуть"), "Ctrl+Y"), (true, icon::UNDO, tr("Отменить"), "Ctrl+Z")] {
+                let steps = if back { &sketch.undo } else { &sketch.redo };
+                let lifted = back && sketch.picked.as_ref().is_some_and(|p| p.piece.is_some());
+                let ready = (!steps.is_empty() || lifted) && sketch.text.is_none();
+                if ui.add_enabled_ui(ready, |ui| look::icon_button(ui, glyph, name, hint)).inner.clicked() {
+                    sketch.undo(back);
+                }
+            }
+            if sketch.saving.is_some() {
+                ui.label(RichText::new(tr("Сохраняю…")).color(look::SECONDARY));
+                ui.spinner();
+            }
+        }, |ui| {
+            let mut sketch = sketch.borrow_mut();
+            if look::icon_button(ui, icon::BACK, tr("Закончить"), "Esc").clicked() {
+                (sketch.asking, sketch.leaving) = (sketch.unsaved(), true);
+                leave = !sketch.asking;
+            }
+            ui.label(RichText::new(crate::file_name(&sketch.path)).font(look::strong(14.0)));
+            let hint = if sketch.unsaved() { tr("Рисунок ещё не сохранён") } else { tr("Рисуйте прямо на фото") };
+            ui.label(RichText::new(hint).color(look::SECONDARY));
         });
         leave
     }
 
-    fn sketch_area(&mut self, ctx: &Context, sketch: &mut Sketch) -> bool {
+    fn sketch_tools(&mut self, ctx: &Context, area: Rect, sketch: &mut Sketch) {
+        if sketch.saving.is_some() {
+            return;
+        }
+        crate::shell::bottom_pill(ctx, "sketch tools", area, |ui| {
+            if sketch.asking {
+                ui.disable();
+            }
+            let about = |tool: Tool| TOOLS.into_iter().find(|t| t.0 == tool).map_or(("", ""), |t| (tr(t.2), tr(t.3)));
+            let mut pick = None;
+            let mut tool = |ui: &mut Ui, tool: Tool, on: bool| {
+                let (name, hint) = about(tool);
+                if tool_button(ui, tool, name, hint, on).clicked() {
+                    pick = Some(tool);
+                    return true;
+                }
+                false
+            };
+            let now = self.pen.tool;
+            for one in [Tool::Select, Tool::Brush, Tool::Eraser, Tool::Fill] {
+                tool(ui, one, now == one);
+            }
+            if FIGURES.contains(&now) {
+                self.pen.figure = now;
+            }
+            let figures = tool_button(ui, self.pen.figure, tr("Фигуры"), tr("линия, стрелка, прямоугольник, овал"), FIGURES.contains(&now));
+            let corner = figures.rect.right_bottom() - Vec2::splat(4.0);
+            ui.painter().add(Shape::convex_polygon(vec![corner, corner - vec2(4.0, 0.0), corner - vec2(0.0, 4.0)], look::MUTED, Stroke::NONE));
+            Popup::menu(&figures).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                ui.set_width(220.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for one in FIGURES {
+                        if tool(ui, one, now == one) {
+                            ui.close();
+                        }
+                    }
+                });
+                let solid = look::row(ui, if self.pen.solid { icon::CHECK } else { "" }, tr("Закрашивать фигуры"), "F", 0.0, false);
+                if solid.on_hover_text(tr("Прямоугольник и овал целиком, а не контуром")).clicked() {
+                    self.pen.solid = !self.pen.solid;
+                }
+            });
+            for one in [Tool::Text, Tool::Blur] {
+                tool(ui, one, now == one);
+            }
+            look::divider(ui);
+            let color = swatch(ui, tr("Цвет"), self.pen.color, false);
+            Popup::menu(&color).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                ui.set_width(COLORS.len() as f32 * 26.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (name, color) in COLORS {
+                        if swatch(ui, tr(name), color, self.pen.color == color).clicked() {
+                            self.pen.color = color;
+                            ui.close();
+                        }
+                    }
+                });
+                ui.spacing_mut().slider_width = ui.available_width();
+                let mut any = self.pen.color;
+                if color_picker::color_picker_color32(ui, &mut any, color_picker::Alpha::Opaque) {
+                    self.pen.color = any.to_opaque();
+                }
+                let (name, hint) = about(Tool::Pipette);
+                if look::row(ui, icon::PIPETTE, name, "I", 0.0, now == Tool::Pipette).on_hover_text(hint).clicked() {
+                    pick = Some(Tool::Pipette);
+                    ui.close();
+                }
+            });
+            ui.add_space(8.0);
+            ui.spacing_mut().interact_size.y = 20.0;
+            let (value, range, name, hint) = match now {
+                Tool::Fill => (&mut self.pen.near, 1.0..=128.0, tr("Похожесть цвета"), tr("Насколько похожие цвета заливать, клавиши [ и ]")),
+                _ => (&mut self.pen.size, 1.0..=100.0, tr("Толщина"), tr("Толщина линии и размер букв, клавиши [ и ]")),
+            };
+            let shown = *value as f64;
+            let slider = ui.add(Slider::new(value, range).logarithmic(true).show_value(false)).on_hover_text(hint);
+            slider.widget_info(|| WidgetInfo::slider(true, shown, name));
+            ui.add_space(8.0);
+            if let Some(tool) = pick {
+                sketch.choose(&mut self.pen, tool);
+            }
+        });
+    }
+
+    fn sketch_area(&mut self, ctx: &Context, sketch: &mut Sketch, menu: bool) -> bool {
         let Some(screen) = self.images.get(&sketch.path, Size::Screen) else {
             CentralPanel::default().frame(egui::Frame::NONE.fill(crate::SHADE)).show(ctx, |ui| {
                 ui.centered_and_justified(|ui| ui.label(RichText::new(tr("Загрузка…")).color(look::SECONDARY)));
@@ -1369,8 +1408,9 @@ impl App {
             let ready = !sketch.asking && sketch.saving.is_none();
             let space = sketch.text.is_none() && ui.input(|i| i.key_down(Key::Space));
             let hand = space || response.dragged_by(PointerButton::Middle) || response.dragged_by(PointerButton::Secondary);
-            let base = fit(size, area.shrink(16.0), 1.0 / ui.ctx().pixels_per_point());
-            let rect = self.pan_zoom(ui, &response, area, base, None, if hand { response.drag_delta() } else { Vec2::ZERO });
+            let room = crate::shell::above_pill(area);
+            let base = fit(size, room, 1.0 / ui.ctx().pixels_per_point());
+            let rect = self.pan_zoom(ui, &response, room, base, None, if hand { response.drag_delta() } else { Vec2::ZERO });
             let (photo, _) = self.sharpest(&sketch.path, photo, rect.size() * ui.ctx().pixels_per_point());
             let scale = rect.width() / size.x;
             let on_photo = |p: Pos2| ((p - rect.min) / scale).to_pos2();
@@ -1379,7 +1419,7 @@ impl App {
             let (events, even) = ui.input(|i| (i.events.clone(), i.modifiers.shift));
             for event in events {
                 match event {
-                    Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers } if ready && !space && response.contains_pointer() => {
+                    Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers } if ready && !menu && !space && response.contains_pointer() => {
                         self.error = None;
                         sketch.begin(&mut self.pen, on_photo(pos), modifiers.command);
                     }
@@ -1493,6 +1533,8 @@ impl App {
                     ui.painter().circle_stroke(mouse, radius, Stroke::new(1.0_f32, Color32::WHITE));
                 }
             }
+            self.sketch_tools(ctx, area, sketch);
+            self.toast(ctx, area, true);
         });
         false
     }
@@ -1506,7 +1548,7 @@ impl App {
             return;
         }
         let photo = self.images.get(&sketch.path, Size::Screen).flatten();
-        let frame = egui::Frame::NONE.fill(look::PAGE).inner_margin(Margin { left: 12, right: 12, top: 12, bottom: 12 });
+        let frame = egui::Frame::NONE.fill(look::SIDEBAR).inner_margin(12);
         SidePanel::right("layers").frame(frame).resizable(false).exact_width(240.0).show(ctx, |ui| {
             if sketch.asking || sketch.saving.is_some() {
                 ui.disable();
@@ -1608,7 +1650,7 @@ impl App {
                 } else if to != i {
                     let edge = (count - 1 - to) as f32 + if to < i { 1.0 } else { 0.0 };
                     let y = top + edge * (HIGH + 4.0) - 2.0;
-                    ui.painter().hline(rect.x_range(), y, Stroke::new(2.0_f32, look::WAX));
+                    ui.painter().hline(rect.x_range(), y, Stroke::new(2.0_f32, look::ACCENT));
                 }
             }
         }
@@ -1640,7 +1682,7 @@ impl App {
             let field = field.desired_rows(1).desired_width(wide).font(font).text_color(color);
             let field = ui.add(field);
             field.request_focus();
-            ui.painter().rect_stroke(field.rect.expand(4.0), 4.0, Stroke::new(1.0_f32, look::WAX), StrokeKind::Outside);
+            ui.painter().rect_stroke(field.rect.expand(4.0), 4.0, Stroke::new(1.0_f32, look::ACCENT), StrokeKind::Outside);
         });
     }
 
