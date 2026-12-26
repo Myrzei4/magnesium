@@ -8,7 +8,8 @@ use std::{
 };
 use windows::{core::HSTRING, Win32::UI::Shell::StrCmpLogicalW};
 
-pub const INI: &str = ".picasa.ini";
+pub const INI: &str = ".viewer.ini";
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
 pub const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif",
@@ -263,6 +264,7 @@ pub struct Photo {
     pub turns: u8,
     pub date: Option<Date>,
     pub stamp: Stamp,
+    pub albums: Vec<String>,
 }
 
 pub type Stamp = (u64, u64);
@@ -270,6 +272,7 @@ pub type Stamp = (u64, u64);
 pub struct Folder {
     pub path: PathBuf,
     pub photos: Vec<Photo>,
+    pub albums: Vec<(String, String)>,
 }
 
 pub fn file_name(path: &Path) -> String {
@@ -320,17 +323,20 @@ pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
     }
     sort_naturally(&mut dirs);
     sort_naturally(&mut files);
-    let marks = if files.is_empty() { HashMap::new() } else { marks(&fs::read(dir.join(INI)).unwrap_or_default()) };
+    let ini = if files.is_empty() { String::new() } else { own_marks(dir) };
+    let marks = marks(ini.as_bytes());
+    let (mut members, names) = albums(&ini);
     let photos = files
         .into_iter()
         .map(|path| {
             let key = file_name(&path).to_lowercase();
             let (starred, turns) = marks.get(&key).copied().unwrap_or_default();
             let stamp = stamps.get(&path).copied().unwrap_or_default();
-            Photo { path, key, starred, turns, date: None, stamp }
+            let albums = members.remove(&key).unwrap_or_default();
+            Photo { path, key, starred, turns, date: None, stamp, albums }
         })
         .collect();
-    Some((Folder { path: dir.to_owned(), photos }, dirs))
+    Some((Folder { path: dir.to_owned(), photos, albums: names }, dirs))
 }
 
 fn sort_naturally(paths: &mut Vec<PathBuf>) {
@@ -368,6 +374,40 @@ fn marks(ini: &[u8]) -> HashMap<String, (bool, u8)> {
         }
     }
     out
+}
+
+fn albums(ini: &str) -> (HashMap<String, Vec<String>>, Vec<(String, String)>) {
+    let (mut current, mut members, mut names) = (String::new(), HashMap::new(), vec![]);
+    for line in ini.lines() {
+        if let Some(name) = section(line) {
+            current = name;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let key = key.trim().to_lowercase();
+        if let Some(token) = current.strip_prefix(".album:").filter(|_| key == "name") {
+            names.push((token.to_owned(), value.trim().to_owned()));
+        } else if key == "albums" {
+            let tokens: Vec<_> = value.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
+            members.insert(current.clone(), tokens);
+        }
+    }
+    (members, names)
+}
+
+pub fn set_albums(dir: &Path, values: &[(String, Vec<String>)], names: &HashMap<String, String>) -> io::Result<()> {
+    let _guard = writing();
+    let old = read_ini(dir)?;
+    let lines: Vec<_> = values.iter().map(|(file, tokens)| (file.clone(), (!tokens.is_empty()).then(|| tokens.join(",")))).collect();
+    let mut new = with_values(&old, "albums", &lines);
+    let mut known: std::collections::HashSet<_> = albums(&new).1.into_iter().map(|a| a.0).collect();
+    for token in values.iter().flat_map(|v| &v.1) {
+        if let Some(name) = names.get(token).filter(|_| known.insert(token.clone())) {
+            open_section(&mut new, &format!(".album:{token}"));
+            new += &format!("name={name}\r\ntoken={token}\r\n");
+        }
+    }
+    write_ini(dir, &old, &new)
 }
 
 fn with_values(ini: &str, key: &str, values: &[(String, Option<String>)]) -> String {
@@ -416,22 +456,62 @@ pub fn turns_text(turns: u8) -> Option<String> {
 }
 
 pub fn set_values(dir: &Path, key: &str, values: &[(String, Option<String>)]) -> io::Result<()> {
-    // Перечитываем перед записью: файл могла изменить другая программа.
+    let _guard = writing();
     let old = read_ini(dir)?;
     write_ini(dir, &old, &with_values(&old, key, values))
+}
+
+fn writing() -> std::sync::MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn own_marks(dir: &Path) -> String {
+    match fs::read(dir.join(INI)) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let _guard = writing();
+            let text = read_ini(dir).unwrap_or_default();
+            if !text.is_empty() && !dir.join(INI).exists() {
+                let _ = write_ini(dir, "", &text);
+            }
+            text
+        }
+        Err(_) => String::new(),
+    }
+}
+
+fn from_old(dir: &Path) -> String {
+    let source = fs::read(dir.join(".picasa.ini")).unwrap_or_default();
+    let (mut current, mut opened, mut out) = (String::new(), false, String::new());
+    for line in String::from_utf8_lossy(&source).lines() {
+        if section(line).is_some() {
+            (current, opened) = (line.trim_start_matches('\u{feff}').trim().to_owned(), false);
+            continue;
+        }
+        let key = line.split_once('=').map_or("", |l| l.0).trim().to_lowercase();
+        let ours: &[&str] = if current.to_lowercase().starts_with("[.album:") { &["name", "token"] } else { &["star", "rotate", "albums", "caption", "keywords"] };
+        if ours.contains(&&key[..]) && !current.is_empty() {
+            if !std::mem::replace(&mut opened, true) {
+                out += &format!("{current}\r\n");
+            }
+            out += &format!("{}\r\n", line.trim());
+        }
+    }
+    out
 }
 
 fn read_ini(dir: &Path) -> io::Result<String> {
     match fs::read(dir.join(INI)) {
         Ok(bytes) => String::from_utf8(bytes).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, tr(".picasa.ini не в UTF-8, файл не изменён"))
+            io::Error::new(io::ErrorKind::InvalidData, tr(".viewer.ini не в UTF-8, файл не изменён"))
         }),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(from_old(dir)),
         Err(e) => Err(e),
     }
 }
 
 pub fn carry(files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+    let _guard = writing();
     let mut groups = std::collections::BTreeMap::<_, HashMap<String, String>>::new();
     for (old, new) in files {
         let dirs = (old.parent().unwrap_or(old), new.parent().unwrap_or(new));
@@ -440,6 +520,10 @@ pub fn carry(files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
     for ((from, to), names) in groups {
         let mut found = HashMap::<&str, String>::new();
         let source = read_ini(from)?;
+        let (members, titles) = albums(&source);
+        let mut wanted: Vec<_> = names.keys().filter_map(|n| members.get(n)).flatten().cloned().collect();
+        wanted.sort();
+        wanted.dedup();
         let mut current = None;
         for line in source.lines() {
             if let Some(name) = section(line) {
@@ -466,15 +550,18 @@ pub fn carry(files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
             open_section(&mut new, name);
             new += &text;
         }
+        let known = albums(&new).1;
+        for (token, name) in titles.iter().filter(|t| wanted.contains(&t.0) && known.iter().all(|k| k.0 != t.0)) {
+            open_section(&mut new, &format!(".album:{token}"));
+            new += &format!("name={name}\r\ntoken={token}\r\n");
+        }
         write_ini(to, &old, &new)?;
     }
     Ok(())
 }
 
 fn open_section(ini: &mut String, name: &str) {
-    if ini.is_empty() {
-        *ini += "[encoding]\r\nutf8=1\r\n";
-    } else if !ini.ends_with('\n') {
+    if !ini.is_empty() && !ini.ends_with('\n') {
         *ini += "\r\n";
     }
     *ini += &format!("[{name}]\r\n");
@@ -484,8 +571,8 @@ fn write_ini(dir: &Path, old: &str, new: &str) -> io::Result<()> {
     if new == old {
         return Ok(());
     }
-    // Через временный файл: сбой посреди записи не испортит данные.
-    let tmp = dir.join(".picasa.ini.viewer-tmp");
+    // Через временный файл: сбой посреди записи не испортит отметки.
+    let tmp = dir.join(".viewer.ini.tmp");
     let write = || {
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -535,6 +622,49 @@ mod tests {
         let mut order = ["C:\\p\\b10", "C:\\p\\b2\\x", "C:\\p", "C:\\p\\b2"].map(PathBuf::from);
         order.sort_by(|a, b| folder_order(a, b));
         assert_eq!(order, ["C:\\p", "C:\\p\\b2", "C:\\p\\b2\\x", "C:\\p\\b10"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn albums_of_old_marks() {
+        let ini = "[encoding]\r\nutf8=1\r\n[.album:0A1b]\r\nname=Крым 2010\r\ntoken=0A1b\r\ndate=2010-07-26T21:05:58+02:00\r\n[IMG_1.jpg]\r\nalbums=0A1b,77\r\nstar=yes\r\n[2.jpg]\r\nalbums=\r\n";
+        let (members, names) = albums(ini);
+        assert_eq!((&members["img_1.jpg"][..], members["2.jpg"].len(), &names[..]), (&["0a1b".into(), "77".into()][..], 0, &[("0a1b".into(), "Крым 2010".into())][..]));
+        let dir = std::env::temp_dir().join(format!("viewer-albums-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join(INI), ini).unwrap();
+        let text = |d: &Path| fs::read_to_string(d.join(INI)).unwrap();
+        let known = HashMap::from([("77".to_owned(), "Дом".to_owned()), ("0a1b".into(), "Крым 2010".into())]);
+        set_albums(&a, &[("2.jpg".into(), vec!["77".into(), "0a1b".into()])], &known).unwrap();
+        assert_eq!(text(&a), ini.replace("albums=\r\n", "albums=77,0a1b\r\n") + "[.album:77]\r\nname=Дом\r\ntoken=77\r\n");
+        set_albums(&a, &[("2.jpg".into(), vec!["77".into()])], &known).unwrap();
+        carry(&[(a.join("2.jpg"), b.join("2.jpg"))]).unwrap();
+        assert_eq!(text(&b), "[2.jpg]\r\nalbums=77\r\n[.album:77]\r\nname=Дом\r\ntoken=77\r\n");
+        set_albums(&b, &[("2.jpg".into(), vec![])], &known).unwrap();
+        assert!(albums(&text(&b)).0.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn old_marks_are_read_once_and_never_changed() {
+        let dir = std::env::temp_dir().join(format!("viewer-own-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("1.jpg"), "").unwrap();
+        fs::write(dir.join("2.jpg"), "").unwrap();
+        let old = "\u{feff}[Folder]\r\nname=x\r\n[.album:0a]\r\nname=Дом\r\ntoken=0a\r\ndate=1\r\n[1.jpg]\r\nfaces=rect64(1),2\r\nstar=yes\r\nalbums=0a\r\ncaption=Море\r\n[2.jpg]\r\ncrop=1\r\n";
+        fs::write(dir.join(".picasa.ini"), old).unwrap();
+        let read = || { let f = read_folder(&dir).unwrap().0; (f.photos[0].starred, f.photos[0].albums.clone(), f.photos[1].starred, f.albums) };
+        let first = (true, vec!["0a".to_owned()], false, vec![("0a".to_owned(), "Дом".to_owned())]);
+        assert_eq!(read(), first);
+        assert_eq!(fs::read_to_string(dir.join(INI)).unwrap(), "[.album:0a]\r\nname=Дом\r\ntoken=0a\r\n[1.jpg]\r\nstar=yes\r\nalbums=0a\r\ncaption=Море\r\n");
+        set_star(&dir.join("2.jpg"), true).unwrap();
+        assert_eq!(fs::read_to_string(dir.join(".picasa.ini")).unwrap(), old);
+        fs::remove_file(dir.join(".picasa.ini")).unwrap();
+        assert_eq!(read(), (true, first.1, true, first.3));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

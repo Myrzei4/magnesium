@@ -30,6 +30,7 @@ pub struct Transfer {
 pub enum Undo {
     Marks { star: bool, marks: Vec<(PathBuf, u8, u8)> },
     Moved(Vec<(PathBuf, PathBuf)>),
+    Albums(Vec<crate::albums::Change>),
 }
 
 pub fn named(paths: &[PathBuf]) -> String {
@@ -137,7 +138,7 @@ impl App {
         self.error = result.err().map(|e| tf!("Звёздочка не сохранена: {}", e));
     }
 
-    fn push_undo(&mut self, step: Undo) {
+    pub fn push_undo(&mut self, step: Undo) {
         self.redo.clear();
         self.push_step(step, false);
     }
@@ -150,6 +151,7 @@ impl App {
         let empty = match &step {
             Undo::Marks { marks, .. } => marks.is_empty(),
             Undo::Moved(files) => files.is_empty(),
+            Undo::Albums(files) => files.is_empty(),
         };
         if !empty {
             if redo { &mut self.redo } else { &mut self.undo }.push(step);
@@ -164,6 +166,19 @@ impl App {
             None if again => self.say(Err(tr("Повторять нечего").into())),
             None => self.say(Err(tr("Отменять нечего. Удалённые фото можно вернуть из корзины Windows").into())),
             Some(Undo::Moved(files)) => self.run_transfer(files, true, Some(again), ctx),
+            Some(Undo::Albums(files)) => {
+                let old: HashMap<_, _> = files.iter().map(|(path, old, new)| (path, (old, new))).collect();
+                let group: Vec<At> = self.folders.iter().enumerate().flat_map(|(f, x)| x.photos.iter().enumerate().map(move |(p, x)| ((f, p), x)))
+                    .filter(|(_, x)| old.get(&x.path).is_some_and(|o| *o.1 == x.albums)).map(|(at, _)| at).collect();
+                let (done, result) = self.put_albums(&group, |p| old[&p.path].0.clone());
+                let count = done.len();
+                self.push_step(Undo::Albums(done), !again);
+                self.say(match result {
+                    Err(e) => Err(tf!("Альбом не сохранён: {}", e)),
+                    Ok(()) if count < files.len() => Err(tf!("Получилось не для всех фото: {} из {}. Остальные с тех пор изменились", count, files.len())),
+                    Ok(()) => Ok(if again { tr("Сделано снова") } else { tr("Альбомы как прежде") }.into()),
+                });
+            }
             Some(Undo::Marks { star, marks }) => {
                 let old: HashMap<_, _> = marks.iter().map(|(path, old, new)| (path, (*old, *new))).collect();
                 let group: Vec<At> = self.folders.iter().enumerate().flat_map(|(f, x)| x.photos.iter().enumerate().map(move |(p, x)| ((f, p), x)))
@@ -235,7 +250,7 @@ impl App {
                 files.iter().filter_map(|f| f.1.parent()).for_each(|dir| drop(std::fs::create_dir_all(dir)));
             }
             let (done, trouble) = files::transfer(&files, moving, window);
-            let marks = library::carry(&done).err().map(|e| tf!("прежние отметки не перенесены: {}", e));
+            let marks = library::carry(&done).err().map(|e| tf!("отметки не перенесены: {}", e));
             let _ = tx.send((done, trouble.or(marks)));
             ctx.request_repaint();
         });
@@ -311,7 +326,7 @@ impl App {
     pub fn folder_at(&mut self, dir: &Path) -> usize {
         self.folders.iter().position(|x| low(&x.path) == low(dir)).unwrap_or_else(|| {
             let at = self.folders.iter().position(|x| library::folder_order(dir, &x.path).is_lt()).unwrap_or(self.folders.len());
-            self.folders.insert(at, Folder { path: dir.to_owned(), photos: vec![] });
+            self.folders.insert(at, Folder { path: dir.to_owned(), photos: vec![], albums: vec![] });
             if let Place::Folder(i) = &mut self.place {
                 *i += (*i >= at) as usize;
             }

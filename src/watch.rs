@@ -270,14 +270,15 @@ impl App {
     }
 
     fn refresh_folder(&mut self, fresh: Folder, writing: &HashSet<PathBuf>) -> bool {
+        let renamed = self.learn_albums(fresh.albums);
         let new: Vec<_> = fresh.photos.into_iter().filter(|p| !writing.contains(&p.path)).collect();
         if new.is_empty() {
-            return false;
+            return renamed;
         }
         let f = self.folder_at(&fresh.path);
         let photos = &mut self.folders[f].photos;
         let places: HashMap<PathBuf, usize> = photos.iter().enumerate().map(|(i, p)| (p.path.clone(), i)).collect();
-        let (mut changed, mut added, mut rewritten) = (false, false, HashSet::new());
+        let (mut changed, mut added, mut rewritten) = (renamed, false, HashSet::new());
         for mut new in new {
             let Some(&i) = places.get(&new.path) else {
                 new.date = self.known.get(&new.path).filter(|k| k.0 == new.stamp).map(|k| k.1.clone());
@@ -286,8 +287,8 @@ impl App {
                 continue;
             };
             let old = &mut photos[i];
-            changed |= (old.starred, old.turns) != (new.starred, new.turns);
-            (old.starred, old.turns) = (new.starred, new.turns);
+            changed |= (old.starred, old.turns, &old.albums) != (new.starred, new.turns, &new.albums);
+            (old.starred, old.turns, old.albums) = (new.starred, new.turns, new.albums);
             if old.stamp != new.stamp && new.stamp != (0, 0) {
                 if old.stamp != (0, 0) {
                     old.date = None;
@@ -335,7 +336,7 @@ mod tests {
         };
         for (action, name, want) in [
             (FILE_ACTION_MODIFIED, "a\\1.JPG", "file"),
-            (FILE_ACTION_MODIFIED, "a\\.picasa.ini", "file"),
+            (FILE_ACTION_MODIFIED, "a\\.viewer.ini", "file"),
             (FILE_ACTION_REMOVED, "a", "gone"),
             (FILE_ACTION_MODIFIED, "a", ""),
             (FILE_ACTION_ADDED, ".originals\\1.jpg", ""),

@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod albums;
 mod compare;
 mod cutout;
 mod edit;
@@ -226,6 +227,7 @@ enum Place {
     Starred,
     Timeline,
     Twins,
+    Album(u64),
 }
 
 struct App {
@@ -239,6 +241,8 @@ struct App {
     redo: Vec<group::Undo>,
     drag_out: Option<Vec<PathBuf>>,
     rename: Option<rename::Rename>,
+    albums: HashMap<String, String>,
+    album_dialog: Option<albums::Dialog>,
     compare: Option<[PathBuf; 2]>,
     small: Option<Vec<(PathBuf, u8)>>,
     pack: Option<Vec<(PathBuf, u8)>>,
@@ -370,6 +374,8 @@ impl App {
             redo: vec![],
             drag_out: None,
             rename: None,
+            albums: HashMap::new(),
+            album_dialog: None,
             compare: None,
             small: None,
             pack: None,
@@ -453,9 +459,10 @@ impl App {
         self.dates = None;
         self.images.cache.clear();
         self.monitor = None;
-        if !matches!(self.place, Place::Timeline | Place::Twins) {
+        if !matches!(self.place, Place::Timeline | Place::Twins | Place::Album(_)) {
             self.place = Place::Folder(0);
         }
+        self.albums.clear();
         self.forget_twins();
         self.selected = 0;
         self.viewing = false;
@@ -486,6 +493,7 @@ impl App {
                         folder.arrange(self.order);
                     }
                     self.stale = true;
+                    self.learn_albums(std::mem::take(&mut folder.albums));
                     let hit = self.pending.as_ref().and_then(|p| folder.photos.iter().position(|x| x.path == *p));
                     self.folders.push(folder);
                     if let Some(i) = hit {
@@ -613,7 +621,7 @@ impl App {
         }
         let keep = if was { Some(copy.clone()) } else { self.selected_path() };
         let key = file_name(&copy).to_lowercase();
-        self.folders[f].photos.insert(p + 1, library::Photo { path: copy, key, starred: false, turns, date, stamp: (0, 0) });
+        self.folders[f].photos.insert(p + 1, library::Photo { path: copy, key, starred: false, turns, date, stamp: (0, 0), albums: vec![] });
         self.restack();
         self.select(keep);
         if was {
@@ -638,6 +646,7 @@ impl App {
             Place::Folder(_) => return vec![],
             Place::Timeline | Place::Twins => return self.timeline.clone(),
             Place::Starred => (0..self.folders.len()).flat_map(all).filter(|&(f, p)| self.folders[f].photos[p].starred).collect(),
+            Place::Album(id) => (0..self.folders.len()).flat_map(all).filter(|&(f, p)| self.folders[f].photos[p].albums.iter().any(|t| albums::id(t) == id)).collect(),
         };
         if self.order != Order::Name {
             list.sort_by(|a, b| self.order.compare(&self.folders[a.0].photos[a.1], &self.folders[b.0].photos[b.1]));
@@ -1066,7 +1075,7 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::F5)) {
             return self.rescan(ctx);
         }
-        if self.asking.is_some() || self.settings || self.rename.is_some() || self.small.is_some() {
+        if self.asking.is_some() || self.settings || self.rename.is_some() || self.album_dialog.is_some() || self.small.is_some() {
             return;
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
@@ -1891,6 +1900,7 @@ impl App {
                         _ if self.searching() => tr("Ничего не найдено. Поиск идёт по именам файлов и папок и по дате съёмки."),
                         (_, Place::Twins) if self.twins_pending() => tr("Ищу одинаковые и похожие снимки…"),
                         (_, Place::Twins) => tr("Одинаковых и похожих снимков нет."),
+                        (_, Place::Album(_)) => tr("В этом альбоме больше нет фото."),
                         (_, Place::Starred) => tr("Пока нет фото со звёздочкой. Выберите фото и нажмите пробел."),
                         _ => tr("Здесь нет фотографий. Выберите другую папку."),
                     };
@@ -1908,6 +1918,7 @@ impl App {
         self.ask(ctx);
         self.settings_window(ctx);
         self.rename_window(ctx);
+        self.album_window(ctx);
         self.small_window(ctx);
         self.images.wanted.sort_by_key(|k| k.1 == Size::Thumb || !self.viewing);
         self.images.submit();
@@ -2651,7 +2662,7 @@ mod tests {
         std::fs::create_dir_all(outside.join("in")).unwrap();
         std::fs::copy(&plain, outside.join("in/7.jpg")).unwrap();
         std::fs::rename(&outside, dir.join("b")).unwrap();
-        std::fs::write(dir.join("c/.picasa.ini"), "[1.jpg]\r\nstar=yes\r\n").unwrap();
+        std::fs::write(dir.join("c/.viewer.ini"), "[1.jpg]\r\nstar=yes\r\n").unwrap();
         wait(&mut app, "a: 1.jpg 2.jpg 3.jpg 4.jpg 5.jpg, in: 7.jpg, c: 1.jpg*");
         let four = dir.join("a/4.jpg");
         app.damage.insert(four.clone(), true);
@@ -2879,6 +2890,47 @@ mod tests {
     }
 
     #[test]
+    fn albums_across_folders() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("album", &["a/1.jpg", "a/2.jpg", "b/3.jpg"], &ctx);
+        let names = |app: &App| app.list().iter().map(|&at| file_name(&app.path(at))).collect::<Vec<_>>().join(" ");
+        assert!(!labels(&mut app, &ctx, 0.5).iter().any(|l| l == "Альбомы"));
+        app.ask_album(&[(0, 1), (1, 0)]);
+        step(&mut app, &ctx, 1.0, vec![]);
+        step(&mut app, &ctx, 1.1, vec![Event::Text("Крым".into())]);
+        press(&mut app, &ctx, 2.0, "Создать");
+        assert_eq!((app.error.as_deref(), app.info.as_deref()), (None, Some("В альбоме «Крым» новых фото: 2")));
+        let list = app.album_list();
+        assert_eq!((list.len(), list[0].1.as_str(), list[0].2), (1, "Крым", 2));
+        press(&mut app, &ctx, 3.0, "Крым");
+        assert!(app.place == Place::Album(albums::id(&list[0].0)) && names(&app) == "2.jpg 3.jpg");
+        app.ask_album(&[(0, 0)]);
+        step(&mut app, &ctx, 4.0, vec![]);
+        step(&mut app, &ctx, 4.1, vec![Event::Text("крым".into())]);
+        press(&mut app, &ctx, 5.0, "Создать");
+        assert_eq!((names(&app).as_str(), app.album_list().len()), ("1.jpg 2.jpg 3.jpg", 1));
+        app.remove_from_album(&[(1, 0)], &list[0].0);
+        assert_eq!(names(&app), "1.jpg 2.jpg");
+        app.undo(false, &ctx);
+        assert_eq!(names(&app), "1.jpg 2.jpg 3.jpg");
+        app.ask_album_name(&list[0].0);
+        step(&mut app, &ctx, 6.0, vec![]);
+        step(&mut app, &ctx, 6.1, vec![Event::Text("Море".into())]);
+        press(&mut app, &ctx, 7.0, "Сохранить");
+        app.rescan(&ctx);
+        while app.scan.is_some() {
+            step(&mut app, &ctx, 8.0, vec![]);
+        }
+        assert_eq!((app.album_list()[0].1.as_str(), names(&app).as_str()), ("Море", "1.jpg 2.jpg 3.jpg"));
+        app.delete_album(&list[0].0);
+        assert!(app.album_list().is_empty() && app.place == Place::Timeline && dir.join("a/1.jpg").exists());
+        app.undo(false, &ctx);
+        assert_eq!((app.album_list()[0].1.as_str(), app.album_list()[0].2), ("Море", 3));
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
     fn cuts_out_and_saves_png() {
         let ctx = Context::default();
         let (dir, mut app) = library("cut", &["1.png"], &ctx);
@@ -3010,7 +3062,7 @@ mod tests {
         app.rotate(&[(0, 0)], 1);
         app.show_replaced(&path, path.clone());
         assert_eq!((app.folders[0].photos[0].turns, app.folders[0].photos[0].starred), (0, true));
-        let ini = std::fs::read_to_string(dir.join(".picasa.ini")).unwrap();
+        let ini = std::fs::read_to_string(dir.join(".viewer.ini")).unwrap();
         assert!(ini.contains("star=yes") && !ini.contains("rotate(1)"), "{ini}");
         app.start_sketch((0, 0));
         step(&mut app, &ctx, 12.0, vec![]);
@@ -3175,7 +3227,7 @@ mod tests {
             let _ = ctx.run(input, |ctx| app.frame(ctx));
             assert_eq!(app.folders[0].photos[1].turns, turns);
         }
-        let ini = std::fs::read_to_string(dir.join(".picasa.ini")).unwrap();
+        let ini = std::fs::read_to_string(dir.join(".viewer.ini")).unwrap();
         assert!(ini.contains("[1.bmp]\r\nrotate=rotate(3)\r\n"), "{ini}");
         clean_up(&dir);
     }

@@ -65,6 +65,43 @@ impl App {
                 chosen = Some(place);
             }
         }
+        let albums = self.album_list();
+        if !albums.is_empty() {
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                ui.set_height(24.0);
+                ui.add_space(8.0);
+                ui.label(RichText::new(tr("Альбомы")).small().color(look::muted()));
+            });
+            let height = (ui.available_height() * 0.4).max(look::ROW);
+            let (mut rename, mut delete) = (None, None);
+            ScrollArea::vertical().id_salt("albums").auto_shrink([false, true]).max_height(height).min_scrolled_height(height).show_rows(ui, look::ROW, albums.len(), |ui, rows| {
+                for (token, name, count) in &albums[rows] {
+                    let place = Place::Album(crate::albums::id(token));
+                    let line = row(ui, icon::ALBUM, name, &count.to_string(), 0.0, self.place == place && !self.searching());
+                    line.context_menu(|ui| {
+                        ui.set_width(240.0);
+                        if look::row(ui, icon::RENAME, tr("Переименовать альбом"), "", 0.0, false).clicked() {
+                            rename = Some(token.clone());
+                            ui.close();
+                        }
+                        if look::row(ui, icon::DELETE, tr("Удалить альбом"), "", 0.0, false).on_hover_text(tr("Сами фото останутся в своих папках")).clicked() {
+                            delete = Some(token.clone());
+                            ui.close();
+                        }
+                    });
+                    if line.clicked() {
+                        chosen = Some(place);
+                    }
+                }
+            });
+            if let Some(token) = rename {
+                self.ask_album_name(&token);
+            }
+            if let Some(token) = delete {
+                self.delete_album(&token);
+            }
+        }
         ui.add_space(16.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
@@ -165,6 +202,7 @@ impl App {
             Place::Timeline => tr("Все фото").into(),
             Place::Starred => tr("Со звёздочкой").into(),
             Place::Twins => tr("Дубликаты").into(),
+            Place::Album(_) => self.current_album().map_or(String::new(), |t| self.album_name(&t)),
             Place::Folder(f) => self.folders.get(f).map_or(String::new(), |f| file_name(&f.path)),
         };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -411,6 +449,14 @@ impl App {
                 self.start_rename(group, &ctx);
             }
         });
+        if item(ui, icon::ALBUM, tr("Добавить в альбом"), "") {
+            self.ask_album(group);
+        }
+        if let Some(token) = self.current_album().filter(|_| !self.searching()) {
+            if item(ui, icon::CLOSE, tr("Убрать из альбома"), "") {
+                self.remove_from_album(group, &token);
+            }
+        }
         line(ui);
         if group.len() == 2 && item(ui, icon::COMPARE, tr("Сравнить"), "C") {
             self.start_compare(group);

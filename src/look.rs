@@ -98,6 +98,7 @@ pub mod icon {
     pub const SMALLER: &str = "\u{E73F}";
     pub const COMPARE: &str = "\u{E89A}";
     pub const CUT: &str = "\u{E8C6}";
+    pub const ALBUM: &str = "\u{E8F1}";
     pub const TWINS: &str = "\u{F5ED}";
 }
 
