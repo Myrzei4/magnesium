@@ -546,8 +546,12 @@ fn fix_white(icc: &mut [u8]) -> Option<()> {
 }
 
 pub fn pictures_dir() -> Option<std::path::PathBuf> {
+    known_folder(&FOLDERID_Pictures)
+}
+
+pub fn known_folder(id: &GUID) -> Option<std::path::PathBuf> {
     unsafe {
-        let raw = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok()?;
+        let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let path = raw.to_string().ok();
         CoTaskMemFree(Some(raw.0 as _));
         path.map(Into::into)

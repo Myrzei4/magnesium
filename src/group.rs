@@ -22,13 +22,22 @@ type Moved = (Vec<(PathBuf, PathBuf)>, Option<String>);
 
 pub struct Transfer {
     rx: mpsc::Receiver<Moved>,
-    to: PathBuf,
+    files: Vec<(PathBuf, PathBuf)>,
     pub moving: bool,
-    total: usize,
+    back: bool,
+}
+
+pub enum Undo {
+    Marks { star: bool, marks: Vec<(PathBuf, u8, u8)> },
+    Moved(Vec<(PathBuf, PathBuf)>),
 }
 
 pub fn named(paths: &[PathBuf]) -> String {
     if let [one] = paths { file_name(one) } else { tf!("{} фото", paths.len()) }
+}
+
+fn shown(photo: &Photo, star: bool) -> u8 {
+    if star { photo.starred as u8 } else { photo.turns }
 }
 
 impl App {
@@ -92,21 +101,30 @@ impl App {
         }
     }
 
-    fn mark(&mut self, group: &[At], key: &str, value: impl Fn(&Photo) -> Option<String>, set: impl Fn(&mut Photo)) -> std::io::Result<()> {
+    fn mark(&mut self, group: &[At], star: bool, next: impl Fn(&Photo) -> u8) -> (Vec<(PathBuf, u8, u8)>, std::io::Result<()>) {
         let mut group = group.to_vec();
         group.sort_unstable();
+        let mut done = vec![];
         for part in group.chunk_by(|a, b| a.0 == b.0) {
             let folder = &mut self.folders[part[0].0];
-            let values: Vec<_> = part.iter().map(|&(_, p)| (file_name(&folder.photos[p].path), value(&folder.photos[p]))).collect();
-            library::set_values(&folder.path, key, &values)?;
-            part.iter().for_each(|&(_, p)| set(&mut folder.photos[p]));
+            let marks: Vec<_> = part.iter().map(|&(_, p)| (p, next(&folder.photos[p]))).collect();
+            let text = |v| if star { (v > 0).then(|| "yes".into()) } else { library::turns_text(v) };
+            let values: Vec<_> = marks.iter().map(|&(p, v)| (file_name(&folder.photos[p].path), text(v))).collect();
+            if let Err(e) = library::set_values(&folder.path, if star { "star" } else { "rotate" }, &values) {
+                return (done, Err(e));
+            }
+            for (p, v) in marks {
+                let photo = &mut folder.photos[p];
+                done.push((photo.path.clone(), shown(photo, star), v));
+                if star { photo.starred = v > 0 } else { photo.turns = v }
+            }
         }
-        Ok(())
+        (done, Ok(()))
     }
 
     pub fn rotate(&mut self, group: &[At], by: u8) {
-        let next = |p: &Photo| (p.turns + by) % 4;
-        let result = self.mark(group, "rotate", |p| library::turns_text(next(p)), |p| p.turns = next(p));
+        let (marks, result) = self.mark(group, false, |p| (p.turns + by) % 4);
+        self.push_undo(Undo::Marks { star: false, marks });
         self.error = result.err().map(|e| tf!("Поворот не сохранён: {}", e));
         self.zoom = 1.0;
         self.pan = Default::default();
@@ -114,8 +132,42 @@ impl App {
 
     pub fn toggle_star(&mut self, group: &[At]) {
         let on = !group.iter().all(|&(f, p)| self.folders[f].photos[p].starred);
-        let result = self.mark(group, "star", |_| on.then(|| "yes".into()), |p| p.starred = on);
+        let (marks, result) = self.mark(group, true, |_| on as u8);
+        self.push_undo(Undo::Marks { star: true, marks });
         self.error = result.err().map(|e| tf!("Звёздочка не сохранена: {}", e));
+    }
+
+    fn push_undo(&mut self, step: Undo) {
+        let empty = match &step {
+            Undo::Marks { marks, .. } => marks.is_empty(),
+            Undo::Moved(files) => files.is_empty(),
+        };
+        if !empty {
+            self.undo.push(step);
+        }
+    }
+
+    pub fn undo(&mut self, ctx: &Context) {
+        if !self.can_transfer() {
+            return;
+        }
+        match self.undo.pop() {
+            None => self.say(Err(tr("Отменять нечего. Удалённые фото можно вернуть из корзины Windows").into())),
+            Some(Undo::Moved(files)) => self.run_transfer(files, true, true, ctx),
+            Some(Undo::Marks { star, marks }) => {
+                let old: HashMap<_, _> = marks.iter().map(|(path, old, new)| (path, (*old, *new))).collect();
+                let group: Vec<At> = self.folders.iter().enumerate().flat_map(|(f, x)| x.photos.iter().enumerate().map(move |(p, x)| ((f, p), x)))
+                    .filter(|(_, x)| old.get(&x.path).is_some_and(|o| o.1 == shown(x, star))).map(|(at, _)| at).collect();
+                let (done, result) = self.mark(&group, star, |p| old[&p.path].0);
+                self.zoom = 1.0;
+                self.pan = Default::default();
+                self.say(match result {
+                    Err(e) => Err(if star { tf!("Звёздочка не сохранена: {}", e) } else { tf!("Поворот не сохранён: {}", e) }),
+                    Ok(()) if done.len() < marks.len() => Err(tf!("Отменено не всё, фото: {} из {}. Остальные с тех пор изменились", done.len(), marks.len())),
+                    Ok(()) => Ok(if star { tr("Звёздочки как прежде") } else { tr("Поворот отменён") }.into()),
+                });
+            }
+        }
     }
 
     pub fn copy(&mut self, group: &[At]) {
@@ -156,12 +208,20 @@ impl App {
         if paths.is_empty() {
             return self.say(Err(tr("Фото уже лежат в этой папке").into()));
         }
+        let files = paths.into_iter().map(|p| (p.clone(), to.join(p.file_name().unwrap_or_default()))).collect();
+        self.run_transfer(files, moving, false, ctx);
+    }
+
+    fn run_transfer(&mut self, files: Vec<(PathBuf, PathBuf)>, moving: bool, back: bool, ctx: &Context) {
         (self.error, self.info) = (None, None);
         let (tx, rx) = mpsc::channel();
-        self.transfer = Some(Transfer { rx, to: to.clone(), moving, total: paths.len() });
+        self.transfer = Some(Transfer { rx, files: files.clone(), moving, back });
         let (window, ctx) = (self.window, ctx.clone());
         thread::spawn(move || {
-            let (done, trouble) = files::transfer(&paths, &to, moving, window);
+            if back {
+                files.iter().filter_map(|f| f.1.parent()).for_each(|dir| drop(std::fs::create_dir_all(dir)));
+            }
+            let (done, trouble) = files::transfer(&files, moving, window);
             let marks = library::carry(&done).err().map(|e| tf!("прежние отметки не перенесены: {}", e));
             let _ = tx.send((done, trouble.or(marks)));
             ctx.request_repaint();
@@ -182,26 +242,45 @@ impl App {
             }
         };
         let new: HashMap<_, _> = done.iter().cloned().collect();
-        let photos: Vec<Photo> = self.folders.iter().flat_map(|f| &f.photos).filter_map(|p| {
+        let mut photos: Vec<Photo> = self.folders.iter().flat_map(|f| &f.photos).filter_map(|p| {
             let path = new.get(&p.path)?.clone();
             Some(Photo { key: file_name(&path).to_lowercase(), path, ..p.clone() })
         }).collect();
+        let dirs: HashSet<_> = done.iter().filter_map(|d| Some(d.1.parent()?.to_owned())).collect();
+        if photos.len() < done.len() {
+            let known: HashSet<_> = photos.iter().map(|p| p.path.clone()).collect();
+            let back: HashSet<_> = done.iter().map(|d| &d.1).filter(|p| !known.contains(*p)).collect();
+            photos.extend(dirs.iter().filter_map(|d| library::read_folder(d)).flat_map(|f| f.0.photos).filter(|p| back.contains(&p.path)));
+        }
         if job.moving {
             self.forget(&done.iter().map(|d| d.0.clone()).collect());
         }
         if self.scan.is_some() {
             self.rescan(ctx);
         } else {
-            self.add(&job.to, photos);
+            for dir in &dirs {
+                self.add(dir, photos.iter().filter(|p| p.path.parent() == Some(dir)).cloned().collect());
+            }
         }
-        let (count, place) = (done.len(), file_name(&job.to));
+        let (count, total) = (done.len(), job.files.len());
+        let place = job.files[0].1.parent().map(file_name).unwrap_or_default();
         let left = trouble.map_or(String::new(), |t| format!(": {t}"));
-        self.say(match (count == job.total && left.is_empty(), job.moving) {
+        self.say(match (count == total && left.is_empty(), job.moving) {
+            (true, _) if job.back => Ok(tf!("Перенос отменён, вернулось фото: {}", count)),
+            (false, _) if job.back => Err(tf!("Вернулось фото: {} из {}", count, total) + &left),
             (true, true) => Ok(tf!("Перемещено фото: {}, папка «{}»", count, place)),
             (true, false) => Ok(tf!("Скопировано фото: {}, папка «{}»", count, place)),
-            (false, true) => Err(tf!("Перемещено фото: {} из {}", count, job.total) + &left),
-            (false, false) => Err(tf!("Скопировано фото: {} из {}", count, job.total) + &left),
+            (false, true) => Err(tf!("Перемещено фото: {} из {}", count, total) + &left),
+            (false, false) => Err(tf!("Скопировано фото: {} из {}", count, total) + &left),
         });
+        if job.back {
+            self.push_undo(Undo::Moved(job.files.into_iter().filter(|f| !new.contains_key(&f.0) && f.0.exists()).collect()));
+        } else if job.moving {
+            self.push_undo(Undo::Moved(done.into_iter().map(|(old, new)| (new, old)).collect()));
+            self.undo_offer = self.info.clone().or_else(|| self.error.clone());
+        } else if count > 0 {
+            self.undo.clear();
+        }
     }
 
     pub fn folder_at(&mut self, dir: &Path) -> usize {

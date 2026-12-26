@@ -142,6 +142,16 @@ const WORDS: &[[&str; LANGS.len()]] = &[
     ["Продвинутое редактирование", "Advanced editing", "Розширене редагування", "Пашыранае рэдагаванне", "Zaawansowana edycja"],
     ["Слои, непрозрачность и файлы .ora для Krita. Когда выключено, рисование простое, как в Paint", "Layers, opacity and .ora files for Krita. When off, drawing is simple, like in Paint", "Шари, непрозорість і файли .ora для Krita. Коли вимкнено, малювання просте, як у Paint", "Слаі, непразрыстасць і файлы .ora для Krita. Калі выключана, маляванне простае, як у Paint", "Warstwy, krycie i pliki .ora dla programu Krita. Po wyłączeniu rysowanie jest proste, jak w programie Paint"],
     ["Закрыть", "Close", "Закрити", "Закрыць", "Zamknij"],
+    ["Открывать фото двойным щелчком", "Open photos with a double-click", "Відкривати фото подвійним клацанням", "Адкрываць фота падвойнай пстрычкай", "Otwieraj zdjęcia dwukrotnym kliknięciem"],
+    ["Установить Viewer: ярлыки на рабочем столе и в меню «Пуск», «Открыть с помощью» в Проводнике", "Install Viewer: shortcuts on the desktop and in the Start menu, “Open with” in Explorer", "Установити Viewer: ярлики на робочому столі та в меню «Пуск», «Відкрити за допомогою» у Провіднику", "Усталяваць Viewer: ярлыкі на працоўным стале і ў меню «Пуск», «Адкрыць з дапамогай» у Правадніку", "Zainstaluj Viewer: skróty na pulpicie i w menu Start, „Otwórz za pomocą” w Eksploratorze"],
+    ["Установить", "Install", "Установити", "Усталяваць", "Zainstaluj"],
+    ["Установлена другая версия Viewer", "A different version of Viewer is installed", "Установлено іншу версію Viewer", "Усталявана іншая версія Viewer", "Zainstalowana jest inna wersja programu Viewer"],
+    ["Обновить", "Update", "Оновити", "Абнавіць", "Zaktualizuj"],
+    ["Viewer установлен. Осталось выбрать его для .jpg и других фото в параметрах Windows", "Viewer is installed. Now choose it for .jpg and other photos in Windows Settings", "Viewer установлено. Залишилося вибрати його для .jpg та інших фото в параметрах Windows", "Viewer усталяваны. Засталося выбраць яго для .jpg і іншых фота ў параметрах Windows", "Viewer jest zainstalowany. Teraz wybierz go dla .jpg i innych zdjęć w Ustawieniach Windows"],
+    ["Не установлено: {}", "Not installed: {}", "Не установлено: {}", "Не ўсталявана: {}", "Nie zainstalowano: {}"],
+    ["Просмотр фотографий", "Photo viewer", "Перегляд фотографій", "Прагляд фатаграфій", "Przeglądarka zdjęć"],
+    ["Viewer удалён. Фото, звёздочки и настройки остались на месте.", "Viewer has been removed. Photos, stars and settings are still in place.", "Viewer видалено. Фото, зірочки й налаштування залишилися на місці.", "Viewer выдалены. Фота, зорачкі і налады засталіся на месцы.", "Usunięto Viewer. Zdjęcia, gwiazdki i ustawienia pozostały na miejscu."],
+    ["Viewer удалён не полностью: {}", "Viewer was not removed completely: {}", "Viewer видалено не повністю: {}", "Viewer выдалены не цалкам: {}", "Nie usunięto całkowicie programu Viewer: {}"],
     ["Изменить", "Change", "Змінити", "Змяніць", "Zmień"],
     ["Останется только изменённое фото, прежний файл уйдёт в корзину", "Only the edited photo stays, the previous file goes to the Recycle Bin", "Залишиться тільки змінене фото, попередній файл піде в кошик", "Застанецца толькі змененае фота, ранейшы файл пойдзе ў сметніцу", "Zostanie tylko zmienione zdjęcie, poprzedni plik trafi do Kosza"],
     ["Выделение", "Select", "Виділення", "Вылучэнне", "Zaznaczanie"],
@@ -277,6 +287,12 @@ const WORDS: &[[&str; LANGS.len()]] = &[
     ["Скопировано фото: {}, папка «{}»", "Photos copied: {}, folder “{}”", "Скопійовано фото: {}, папка «{}»", "Скапіявана фота: {}, папка «{}»", "Skopiowane zdjęcia: {}, folder „{}”"],
     ["Перемещено фото: {} из {}", "Photos moved: {} of {}", "Переміщено фото: {} із {}", "Перамешчана фота: {} з {}", "Przeniesione zdjęcia: {} z {}"],
     ["Скопировано фото: {} из {}", "Photos copied: {} of {}", "Скопійовано фото: {} із {}", "Скапіявана фота: {} з {}", "Skopiowane zdjęcia: {} z {}"],
+    ["Отменять нечего. Удалённые фото можно вернуть из корзины Windows", "Nothing to undo. Deleted photos can be restored from the Windows Recycle Bin", "Скасовувати нічого. Видалені фото можна повернути з кошика Windows", "Скасоўваць няма чаго. Выдаленыя фота можна вярнуць са сметніцы Windows", "Nie ma czego cofać. Usunięte zdjęcia można przywrócić z Kosza Windows"],
+    ["Отменено не всё, фото: {} из {}. Остальные с тех пор изменились", "Not everything was undone, photos: {} of {}. The rest have changed since", "Скасовано не все, фото: {} із {}. Решта відтоді змінилися", "Скасавана не ўсё, фота: {} з {}. Астатнія з таго часу змяніліся", "Cofnięto nie wszystko, zdjęcia: {} z {}. Pozostałe zmieniły się od tego czasu"],
+    ["Звёздочки как прежде", "Stars restored", "Зірочки як раніше", "Зорачкі як раней", "Przywrócono gwiazdki"],
+    ["Поворот отменён", "Rotation undone", "Поворот скасовано", "Паварот скасаваны", "Cofnięto obrót"],
+    ["Перенос отменён, вернулось фото: {}", "Move undone, photos returned: {}", "Перенесення скасовано, повернулося фото: {}", "Перанос скасаваны, вярнулася фота: {}", "Cofnięto przeniesienie, zdjęcia: {}"],
+    ["Вернулось фото: {} из {}", "Photos returned: {} of {}", "Повернулося фото: {} із {}", "Вярнулася фота: {} з {}", "Wróciły zdjęcia: {} z {}"],
     ["Выбрано фото: {}", "Photos selected: {}", "Вибрано фото: {}", "Выбрана фота: {}", "Wybrane zdjęcia: {}"],
     ["Снять выбор", "Clear selection", "Зняти вибір", "Зняць выбар", "Odznacz"],
     ["Отметить звёздочкой", "Star", "Позначити зірочкою", "Пазначыць зорачкай", "Oznacz gwiazdką"],
@@ -363,7 +379,7 @@ mod tests {
         let mut used = vec![];
         for (file, code) in [
             ("main", include_str!("main.rs")), ("sketch", include_str!("sketch.rs")), ("image", include_str!("image.rs")), ("files", include_str!("files.rs")),
-            ("repair", include_str!("repair.rs")), ("library", include_str!("library.rs")), ("edit", include_str!("edit.rs")), ("group", include_str!("group.rs")), ("twins", include_str!("twins.rs")), ("watch", include_str!("watch.rs")), ("shell", include_str!("shell.rs")), ("ora", include_str!("ora.rs")), ("look", include_str!("look.rs")),
+            ("repair", include_str!("repair.rs")), ("library", include_str!("library.rs")), ("edit", include_str!("edit.rs")), ("group", include_str!("group.rs")), ("twins", include_str!("twins.rs")), ("watch", include_str!("watch.rs")), ("shell", include_str!("shell.rs")), ("setup", include_str!("setup.rs")), ("ora", include_str!("ora.rs")), ("look", include_str!("look.rs")),
             ("timeline", include_str!("timeline.rs")), ("progressive", include_str!("repair/progressive.rs")),
         ] {
             let code = code.split("#[cfg(test)]\nmod").next().unwrap().split("#[cfg(test)]\npub mod").next().unwrap();

@@ -8,6 +8,7 @@ mod look;
 mod ora;
 mod library;
 mod repair;
+mod setup;
 mod shell;
 mod sketch;
 mod timeline;
@@ -31,6 +32,7 @@ use std::{
     },
     thread,
 };
+use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{IsIconic, IsZoomed}};
 
 const THUMB_SIDE: u32 = 256;
 const SCREEN_SIDE: u32 = 4096;
@@ -202,6 +204,8 @@ struct App {
     picker: Option<mpsc::Receiver<PathBuf>>,
     bring: Option<(Vec<PathBuf>, bool)>,
     transfer: Option<group::Transfer>,
+    undo: Vec<group::Undo>,
+    undo_offer: Option<String>,
     watching: bool,
     watch: Option<watch::Watch>,
     picked: HashSet<PathBuf>,
@@ -226,6 +230,7 @@ struct App {
     details_rx: Option<mpsc::Receiver<(PathBuf, Rows)>>,
     selected: usize,
     pending: Option<PathBuf>,
+    alone: bool,
     viewing: bool,
     zoom: f32,
     pan: Vec2,
@@ -253,6 +258,8 @@ struct App {
     interval: f32,
     window: isize,
     settings: bool,
+    last_window: Option<String>,
+    setup: Option<setup::State>,
 }
 
 struct Dates {
@@ -291,6 +298,7 @@ impl App {
         let root = root.filter(|p| p.is_dir()).or_else(image::pictures_dir).unwrap_or_default();
         let tile = load("tile").and_then(|t| t.parse().ok()).unwrap_or(160.0_f32);
         let mut app = Self::new(&cc.egui_ctx, root, pending, tile.clamp(96.0, 256.0));
+        app.last_window = load("window");
         app.watching = true;
         app.watch(&cc.egui_ctx);
         app.order = load("order").and_then(|t| ORDERS.get(t.parse::<usize>().ok()?)).map_or(Order::Name, |o| o.0);
@@ -312,6 +320,8 @@ impl App {
             picker: None,
             bring: None,
             transfer: None,
+            undo: vec![],
+            undo_offer: None,
             watching: false,
             watch: None,
             picked: HashSet::new(),
@@ -335,6 +345,7 @@ impl App {
             details: None,
             details_rx: None,
             selected: 0,
+            alone: pending.is_some(),
             pending,
             viewing: false,
             zoom: 1.0,
@@ -350,6 +361,8 @@ impl App {
             check: None,
             asking: None,
             settings: false,
+            last_window: None,
+            setup: None,
             deleted: mpsc::channel(),
             order: Order::Name,
             dates: None,
@@ -391,9 +404,9 @@ impl App {
         self.info = None;
         let (tx, rx) = mpsc::channel();
         self.scan = Some(rx);
-        let (root, ctx) = (self.root.clone(), ctx.clone());
+        let (root, deep, ctx) = (self.root.clone(), !self.alone, ctx.clone());
         thread::spawn(move || {
-            library::scan(&root, &mut |f| {
+            library::scan(&root, deep, &mut |f| {
                 ctx.request_repaint();
                 tx.send(f).is_ok()
             });
@@ -943,10 +956,26 @@ impl App {
             setting(ui, tr("Продвинутое редактирование"), tr("Слои, непрозрачность и файлы .ora для Krita. Когда выключено, рисование простое, как в Paint"), &mut |ui| {
                 look::switch(ui, &mut self.pen.advanced, tr("Продвинутое редактирование"));
             });
+            line(ui);
+            let (about, action) = match self.setup.get_or_insert_with(setup::state) {
+                setup::State::Missing => (tr("Установить Viewer: ярлыки на рабочем столе и в меню «Пуск», «Открыть с помощью» в Проводнике").to_owned(), tr("Установить")),
+                setup::State::Other => (tr("Установлена другая версия Viewer").to_owned(), tr("Обновить")),
+                setup::State::Ready => (tr("Viewer установлен. Осталось выбрать его для .jpg и других фото в параметрах Windows").to_owned(), tr("Выбрать")),
+                setup::State::Failed(e) => (tf!("Не установлено: {}", e), tr("Установить")),
+            };
+            setting(ui, tr("Открывать фото двойным щелчком"), &about, &mut |ui| {
+                if ui.add(Button::new(action).min_size(vec2(0.0, look::ROW))).clicked() {
+                    self.setup = Some(match self.setup {
+                        Some(setup::State::Ready) => setup::choose_default().map_or_else(|e| setup::State::Failed(e.to_string()), |_| setup::State::Ready),
+                        _ => setup::run(),
+                    });
+                }
+            });
             close.inner
         });
         if modal.inner || modal.should_close() {
             self.settings = false;
+            self.setup = None;
         }
     }
 
@@ -954,6 +983,7 @@ impl App {
         while let Ok((paths, result)) = self.deleted.1.try_recv() {
             let gone: HashSet<_> = paths.iter().filter(|p| result == Ok(true) || !p.exists()).cloned().collect();
             if !gone.is_empty() {
+                self.undo.clear();
                 self.forget(&gone);
             }
             match result {
@@ -984,7 +1014,13 @@ impl App {
             self.find = true;
             return ctx.request_repaint();
         }
-        if list.is_empty() || ctx.memory(|m| m.focused().is_some()) {
+        if ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        if ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Z)) {
+            return self.undo(ctx);
+        }
+        if list.is_empty() {
             return;
         }
         let pressed = |k| ctx.input(|i| i.key_pressed(k));
@@ -1641,6 +1677,7 @@ impl App {
                     self.start_transfer(paths, moving, root, ctx);
                 } else {
                     self.root = root;
+                    self.alone = false;
                     self.rescan(ctx);
                 }
             }
@@ -1654,7 +1691,7 @@ impl App {
         }
 
         if !self.viewing {
-            SidePanel::left("places").default_width(232.0).frame(egui::Frame::NONE.fill(look::SIDEBAR).inner_margin(12)).show(ctx, |ui| self.sidebar(ui));
+            SidePanel::left("places").default_width(232.0).min_width(200.0).frame(egui::Frame::NONE.fill(look::SIDEBAR).inner_margin(12)).show(ctx, |ui| self.sidebar(ui));
             let bar = egui::Frame::NONE.fill(look::PAGE).inner_margin(Margin { left: 16, right: 12, top: 12, bottom: 8 });
             TopBottomPanel::top("top").frame(bar).exact_height(52.0).show_separator_line(false).show(ctx, |ui| self.top_bar(ui));
         }
@@ -1738,7 +1775,16 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        storage.set_string("root", self.root.to_string_lossy().into_owned());
+        // У свёрнутого и развёрнутого окна своего размера нет, а eframe его уже записал: возвращаем прежний.
+        let window = HWND(self.window as _);
+        if unsafe { IsIconic(window).as_bool() || IsZoomed(window).as_bool() } {
+            storage.set_string("window", self.last_window.clone().unwrap_or_default());
+        } else {
+            self.last_window = storage.get_string("window");
+        }
+        if !self.alone {
+            storage.set_string("root", self.root.to_string_lossy().into_owned());
+        }
         storage.set_string("tile", self.tile.to_string());
         let order = ORDERS.iter().position(|o| o.0 == self.order).unwrap_or(0);
         storage.set_string("order", order.to_string());
@@ -1750,9 +1796,27 @@ impl eframe::App for App {
     }
 }
 
+const USUAL: Vec2 = vec2(1200.0, 800.0);
+const LEAST: Vec2 = vec2(720.0, 480.0);
+
+fn sane_window(mut window: ViewportBuilder) -> ViewportBuilder {
+    if window.inner_size.is_some_and(|s| s.x < LEAST.x || s.y < LEAST.y) {
+        window.inner_size = Some(USUAL);
+        window.position = None;
+    }
+    window.with_maximized(true)
+}
+
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).is_some_and(|a| a == "--uninstall") {
+        let saved = eframe::storage_dir("Viewer").and_then(|d| std::fs::read_to_string(d.join("app.ron")).ok()).unwrap_or_default();
+        lang::set(lang::LANGS.iter().position(|l| saved.contains(&format!("\"lang\": \"{}\"", l.0))).unwrap_or(0));
+        setup::uninstall();
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_inner_size([1200.0, 800.0]).with_transparent(true).with_icon(look::window_icon()),
+        viewport: ViewportBuilder::default().with_inner_size(USUAL).with_min_inner_size(LEAST).with_transparent(true).with_icon(look::window_icon()),
+        window_builder: Some(Box::new(sane_window)),
         ..Default::default()
     };
     eframe::run_native("Viewer", options, Box::new(|cc| Ok(Box::new(App::from_args(cc)))))
@@ -1972,6 +2036,29 @@ mod tests {
             step(&mut app, ctx, 0.0, vec![]);
         }
         (dir, app)
+    }
+
+    #[test]
+    fn tiny_window_is_not_restored() {
+        let open = |size: [f32; 2]| {
+            let w = sane_window(ViewportBuilder::default().with_position([0.0, 0.0]).with_inner_size(size));
+            (w.inner_size.unwrap(), w.position.is_some(), w.maximized)
+        };
+        assert_eq!((open([64.0, 64.0]), open([900.0, 600.0])), ((USUAL, false, Some(true)), (vec2(900.0, 600.0), true, Some(true))));
+    }
+
+    #[test]
+    fn opens_one_photo() {
+        let ctx = Context::default();
+        let (dir, whole) = library("alone", &["1.jpg", "2.jpg", "внутри/3.jpg"], &ctx);
+        assert_eq!((whole.folders.len(), whole.alone), (2, false));
+        let mut app = App::new(&ctx, dir.clone(), Some(dir.join("2.jpg")), 160.0);
+        while app.scan.is_some() {
+            step(&mut app, &ctx, 0.0, vec![]);
+        }
+        assert_eq!((app.selected_path(), app.viewing, app.folders.len(), app.alone), (Some(dir.join("2.jpg")), true, 1, true));
+        drop((app, whole));
+        clean_up(&dir);
     }
 
     #[test]
@@ -2360,6 +2447,43 @@ mod tests {
         assert_eq!((app.folders[0].photos.len(), app.folders[1].photos.len(), names(&app).as_str()), (2, 4, "4.jpg"));
         assert!(app.folders[1].photos.iter().filter(|p| p.turns == 2).count() == 3 && app.folders[1].photos.iter().all(|p| p.path.exists()));
 
+        press(&mut app, &ctx, 24.1, "Отменить");
+        wait(&mut app, 24.3);
+        assert_eq!((app.error.as_deref(), app.info.as_deref()), (None, Some("Перенос отменён, вернулось фото: 3")));
+        let marks = |app: &App| app.folders[0].photos.iter().map(|p| (file_name(&p.path), p.turns, p.starred)).collect::<Vec<_>>();
+        let was = |turns, starred| [("1.jpg", turns, starred), ("2.jpg", turns, starred), ("3.jpg", turns, starred), ("4.jpg", 0, false), ("5.jpg", 0, false)].map(|(n, t, s)| (n.to_owned(), t, s)).to_vec();
+        assert_eq!((marks(&app), app.folders[1].photos.len()), (was(2, false), 1));
+        for (i, (turns, starred)) in [(1, false), (1, true), (1, false), (0, false)].into_iter().enumerate() {
+            step(&mut app, &ctx, 24.4 + i as f64 * 0.01, key(Key::Z, Modifiers::COMMAND));
+            assert_eq!((app.error.as_deref(), marks(&app)), (None, was(turns, starred)), "отмена {i}");
+        }
+        step(&mut app, &ctx, 24.5, key(Key::Z, Modifiers::COMMAND));
+        assert!(app.error.as_deref().is_some_and(|e| e.starts_with("Отменять нечего")));
+        app.rotate(&[(0, 0), (0, 1)], 1);
+        app.folders[0].photos[1].turns = 3;
+        app.undo(&ctx);
+        assert_eq!((app.folders[0].photos[0].turns, app.folders[0].photos[1].turns, app.error.is_some()), (0, 3, true));
+        app.folders[0].photos[1].turns = 1;
+        app.rotate(&[(0, 1)], 3);
+        let outside = std::env::temp_dir().join(format!("viewer-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        app.rotate(&[(1, 0)], 2);
+        app.place = Place::Folder(1);
+        app.start_transfer(vec![dir.join("b").join("1.jpg")], true, outside.clone(), &ctx);
+        wait(&mut app, 24.6);
+        assert!(outside.join("1.jpg").exists() && app.folders[1].photos.is_empty(), "{:?}", app.error);
+        std::fs::remove_dir_all(dir.join("b")).unwrap();
+        step(&mut app, &ctx, 24.7, key(Key::Z, Modifiers::COMMAND));
+        wait(&mut app, 24.8);
+        assert_eq!((app.error.as_deref(), app.folders[1].photos.len(), app.folders[1].photos[0].turns), (None, 1, 2));
+        assert!(dir.join("b/1.jpg").exists());
+        std::fs::remove_dir_all(&outside).unwrap();
+        app.rotate(&[(1, 0)], 2);
+        app.place = Place::Folder(0);
+        app.start_transfer(["1.jpg", "2.jpg", "3.jpg"].map(|n| dir.join("a").join(n)).to_vec(), true, dir.join("b"), &ctx);
+        wait(&mut app, 24.9);
+        assert_eq!((app.folders[0].photos.len(), app.folders[1].photos.len()), (2, 4));
+
         std::fs::create_dir(dir.join("a").join("new")).unwrap();
         app.place = Place::Folder(1);
         app.selected = 0;
@@ -2367,6 +2491,7 @@ mod tests {
         app.start_transfer(one.clone(), false, dir.join("a").join("new"), &ctx);
         wait(&mut app, 25.0);
         assert_eq!((app.error.as_deref(), app.folders.len(), paths(&app)), (None, 3, one));
+        assert!(app.undo.is_empty(), "после копии Ctrl+Z не трогает прежний перенос");
         assert_eq!((file_name(&app.folders[1].path).as_str(), app.folders[1].photos.len()), ("new", 1));
         let shown = |app: &App| app.folders.iter().map(|f| (f.path.clone(), f.photos.iter().map(|p| (p.path.clone(), p.turns, p.starred)).collect::<Vec<_>>())).collect::<Vec<_>>();
         let before = shown(&app);

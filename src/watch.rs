@@ -35,6 +35,7 @@ enum News {
 
 pub struct Watch {
     root: PathBuf,
+    deep: bool,
     rx: mpsc::Receiver<News>,
     // ponytail: открытая папка мешает безопасно извлечь флешку, пока программа работает;
     // лечится ответом на DBT_DEVICEQUERYREMOVE.
@@ -51,7 +52,7 @@ impl Drop for Watch {
 }
 
 impl Watch {
-    fn new(root: &Path, ctx: &Context) -> Option<Self> {
+    fn new(root: &Path, deep: bool, ctx: &Context) -> Option<Self> {
         let mut options = OpenOptions::new();
         let options = options.access_mode(FILE_LIST_DIRECTORY.0).share_mode(7).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
         let folder = Arc::new(options.open(root).ok()?);
@@ -59,25 +60,25 @@ impl Watch {
         let ((to_reader, events), (tx, rx)) = (mpsc::channel(), mpsc::channel());
         let thread = {
             let (root, folder, stop) = (root.to_owned(), folder.clone(), stop.clone());
-            thread::spawn(move || listen(&root, &folder, &stop, &to_reader))
+            thread::spawn(move || listen(&root, deep, &folder, &stop, &to_reader))
         };
         let (place, ctx) = (root.to_owned(), ctx.clone());
-        thread::spawn(move || read_changed(&place, &events, |news| {
+        thread::spawn(move || read_changed(&place, deep, &events, |news| {
             let sent = tx.send(news).is_ok();
             ctx.request_repaint();
             sent
         }));
-        Some(Self { root: root.to_owned(), rx, folder, stop, thread })
+        Some(Self { root: root.to_owned(), deep, rx, folder, stop, thread })
     }
 }
 
-fn listen(root: &Path, folder: &File, stop: &AtomicBool, tx: &mpsc::Sender<Event>) {
+fn listen(root: &Path, deep: bool, folder: &File, stop: &AtomicBool, tx: &mpsc::Sender<Event>) {
     let mut buffer = vec![0u32; 16 * 1024];
     let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
     while !stop.load(Relaxed) {
         let mut len = 0;
         let size = (buffer.len() * 4) as u32;
-        let read = unsafe { ReadDirectoryChangesW(HANDLE(folder.as_raw_handle()), buffer.as_mut_ptr() as _, size, true, filter, Some(&mut len), None, None) };
+        let read = unsafe { ReadDirectoryChangesW(HANDLE(folder.as_raw_handle()), buffer.as_mut_ptr() as _, size, deep, filter, Some(&mut len), None, None) };
         if read.is_err() {
             return;
         }
@@ -134,7 +135,7 @@ fn busy(path: &Path) -> bool {
     OpenOptions::new().read(true).share_mode(READ).open(path).is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
 }
 
-fn read_changed(root: &Path, events: &mpsc::Receiver<Event>, send: impl Fn(News) -> bool) {
+fn read_changed(root: &Path, deep: bool, events: &mpsc::Receiver<Event>, send: impl Fn(News) -> bool) {
     let mut waiting = HashSet::<PathBuf>::new();
     loop {
         let mut touched = HashSet::<PathBuf>::new();
@@ -166,9 +167,12 @@ fn read_changed(root: &Path, events: &mpsc::Receiver<Event>, send: impl Fn(News)
         if all {
             whole = vec![root.to_owned()];
         }
+        if !deep {
+            whole.retain(|path| path == root);
+        }
         let mut folders = HashMap::<PathBuf, Folder>::new();
         for path in whole {
-            library::scan(&path, &mut |folder| {
+            library::scan(&path, deep, &mut |folder| {
                 touched.extend(folder.photos.iter().map(|p| p.path.clone()));
                 folders.insert(folder.path.clone(), folder);
                 true
@@ -193,9 +197,9 @@ fn read_changed(root: &Path, events: &mpsc::Receiver<Event>, send: impl Fn(News)
 
 impl App {
     pub fn watch(&mut self, ctx: &Context) {
-        if self.watching && !self.watch.as_ref().is_some_and(|w| w.root == self.root && !w.thread.is_finished()) {
+        if self.watching && !self.watch.as_ref().is_some_and(|w| w.root == self.root && w.deep != self.alone && !w.thread.is_finished()) {
             self.watch = None;
-            self.watch = Watch::new(&self.root, ctx);
+            self.watch = Watch::new(&self.root, !self.alone, ctx);
         }
     }
 

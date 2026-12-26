@@ -10,7 +10,7 @@ use windows::{core::HSTRING, Win32::UI::Shell::StrCmpLogicalW};
 
 pub const INI: &str = ".picasa.ini";
 const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
-const EXTENSIONS: &[&str] = &[
+pub const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif",
     "avif", "jxl", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "ora",
 ];
@@ -285,9 +285,9 @@ impl Folder {
     }
 }
 
-pub fn scan(dir: &Path, found: &mut dyn FnMut(Folder) -> bool) -> bool {
+pub fn scan(dir: &Path, deep: bool, found: &mut dyn FnMut(Folder) -> bool) -> bool {
     let Some((folder, dirs)) = read_folder(dir) else { return true };
-    (folder.photos.is_empty() || found(folder)) && dirs.iter().all(|d| scan(d, found))
+    (folder.photos.is_empty() || found(folder)) && (!deep || dirs.iter().all(|d| scan(d, deep, found)))
 }
 
 pub fn is_photo(path: &Path) -> bool {
@@ -636,7 +636,7 @@ mod tests {
         }
         let read = || {
             let mut all = vec![];
-            scan(&dir, &mut |f| {
+            scan(&dir, true, &mut |f| {
                 all.push(f);
                 true
             });

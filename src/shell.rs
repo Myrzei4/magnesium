@@ -482,10 +482,14 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
                     let color = if self.error.is_some() { look::DANGER } else { look::TEXT };
-                    let width = ui.available_width() - 48.0;
+                    let undo = text.is_some() && text == self.undo_offer && !self.undo.is_empty();
+                    let width = ui.available_width() - if undo { 160.0 } else { 48.0 };
                     let label = look::cut(ui, &text.unwrap_or_default(), width, color);
                     if !self.report.is_empty() {
                         label.on_hover_text(&self.report);
+                    }
+                    if undo && ui.add(Button::new(tr("Отменить")).min_size(vec2(0.0, look::ROW))).on_hover_text("Ctrl+Z").clicked() {
+                        self.undo(ui.ctx());
                     }
                     if icon_button(ui, icon::CLOSE, tr("Скрыть"), "").clicked() {
                         (self.error, self.info, self.report) = (None, None, String::new());

@@ -143,18 +143,19 @@ pub fn recycle(paths: &[PathBuf], window: isize) -> std::result::Result<bool, St
     }
 }
 
-pub fn transfer(paths: &[PathBuf], to: &Path, moving: bool, window: isize) -> (Vec<(PathBuf, PathBuf)>, Option<String>) {
+pub fn transfer(files: &[(PathBuf, PathBuf)], moving: bool, window: isize) -> (Vec<(PathBuf, PathBuf)>, Option<String>) {
     let outcome = Arc::new(Outcome { moving: true, ..Default::default() });
     let run = || unsafe {
         let op = operation(FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION, window)?;
-        let to: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(to), None)?;
-        for path in paths {
+        for (path, target) in files {
             let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(path.as_path()), None) else { continue };
+            let to: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(target.parent().unwrap_or(target)), None)?;
+            let name = HSTRING::from(target.file_name().unwrap_or_default());
             let sink: IFileOperationProgressSink = Watcher(outcome.clone()).into();
             if moving {
-                op.MoveItem(&item, &to, None, &sink)?;
+                op.MoveItem(&item, &to, &name, &sink)?;
             } else {
-                op.CopyItem(&item, &to, None, &sink)?;
+                op.CopyItem(&item, &to, &name, &sink)?;
             }
         }
         op.PerformOperations()
@@ -166,7 +167,7 @@ pub fn transfer(paths: &[PathBuf], to: &Path, moving: bool, window: isize) -> (V
     });
     let mut done = std::mem::take(&mut *outcome.done.lock().unwrap());
     done.retain(|(old, new)| new.exists() && old.exists() != moving);
-    let trouble = result.err().filter(|_| done.len() < paths.len()).map(|e| e.message()).filter(|m| !m.is_empty());
+    let trouble = result.err().filter(|_| done.len() < files.len()).map(|e| e.message()).filter(|m| !m.is_empty());
     (done, trouble)
 }
 
@@ -243,7 +244,7 @@ mod tests {
         std::fs::write(b.join("1.jpg"), "чужой").unwrap();
         let paths = [a.join("1.jpg"), a.join("2.jpg"), a.join("нет.jpg")];
         for (moving, count) in [(false, 3), (true, 5)] {
-            let (done, trouble) = transfer(&paths, &b, moving, 0);
+            let (done, trouble) = transfer(&paths.each_ref().map(|p| (p.clone(), b.join(p.file_name().unwrap()))), moving, 0);
             assert_eq!((done.len(), trouble), (2, None));
             for ((old, new), name) in done.iter().zip(["1.jpg", "2.jpg"]) {
                 assert!(*old == a.join(name) && std::fs::read_to_string(new).unwrap() == name && old.exists() != moving, "{old:?} {new:?}");
