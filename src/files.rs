@@ -231,7 +231,7 @@ pub fn open(address: &str) -> Result<()> {
 }
 
 pub fn show_licenses() -> std::result::Result<(), String> {
-    let path = std::env::temp_dir().join("Viewer licenses.txt");
+    let path = std::env::temp_dir().join("Magnesium licenses.txt");
     std::fs::write(&path, include_bytes!("../LICENSES.txt")).map_err(|e| e.to_string())?;
     open(&path.to_string_lossy()).map_err(|e| e.message())
 }

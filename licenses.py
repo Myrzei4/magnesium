@@ -79,7 +79,7 @@ library = re.sub(r"(?s)<pre>(.*?)</pre>", once, library)
 library = re.sub(r"\n\s*\n\s*(\n\s*)+", "\n\n", html.unescape(re.sub(r"<[^>]+>", "", library))).strip()
 add("Rust standard library", library)
 
-out = ["Viewer uses the open-source software listed below. Thank you to its authors.", ""]
+out = ["Magnesium uses the open-source software listed below. Thank you to its authors.", ""]
 for text, names in texts.values():
     out += ["=" * 80, *names, "=" * 80, "", text, ""]
 open("LICENSES.txt", "w", encoding="utf-8-sig", newline="\r\n").write("\n".join(out))

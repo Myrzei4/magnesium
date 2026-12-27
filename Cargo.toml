@@ -1,7 +1,8 @@
 [package]
-name = "viewer"
+name = "magnesium"
 version = "0.1.0"
 edition = "2021"
+authors = ["Myrzei4"]
 
 [dependencies]
 eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts", "persistence", "accesskit"] }

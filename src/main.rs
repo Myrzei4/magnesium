@@ -398,7 +398,7 @@ impl App {
         app.pen.advanced = load("advanced").is_some_and(|t| t == "true");
         lang::set(load("lang").and_then(|t| lang::LANGS.iter().position(|l| l.0 == t)).unwrap_or(0));
         app.details_open = load("details").is_some_and(|t| t == "true");
-        app.store = eframe::storage_dir("Viewer").map(|d| d.join("photos.tsv"));
+        app.store = eframe::storage_dir("Magnesium").map(|d| d.join("photos.tsv"));
         let _ = app.store.as_ref().map(|s| std::fs::remove_file(s.with_file_name("dates.tsv")));
         if load("words").is_some_and(|t| t == "true") {
             app.switch_words(true);
@@ -1157,7 +1157,7 @@ impl App {
                 });
                 line(ui);
                 let mut on = self.words.on;
-                setting(ui, tr("Поиск по тексту на снимках"), tr("Чеки, документы, вывески. Viewer понемногу прочитает все фото средствами Windows, без интернета"), &mut |ui| {
+                setting(ui, tr("Поиск по тексту на снимках"), tr("Чеки, документы, вывески. Magnesium понемногу прочитает все фото средствами Windows, без интернета"), &mut |ui| {
                     look::switch(ui, &mut on, tr("Поиск по тексту на снимках"));
                 });
                 if on != self.words.on {
@@ -1173,9 +1173,9 @@ impl App {
                 });
                 line(ui);
                 let (about, action) = match self.setup.get_or_insert_with(setup::state) {
-                    setup::State::Missing => (tr("Установить Viewer: ярлыки на рабочем столе и в меню «Пуск», «Открыть с помощью» в Проводнике").to_owned(), tr("Установить")),
-                    setup::State::Other => (tr("Установлена другая версия Viewer").to_owned(), tr("Обновить")),
-                    setup::State::Ready => (tr("Viewer установлен. Осталось выбрать его для .jpg и других фото в параметрах Windows").to_owned(), tr("Выбрать")),
+                    setup::State::Missing => (tr("Установить Magnesium: ярлыки на рабочем столе и в меню «Пуск», «Открыть с помощью» в Проводнике").to_owned(), tr("Установить")),
+                    setup::State::Other => (tr("Установлена другая версия Magnesium").to_owned(), tr("Обновить")),
+                    setup::State::Ready => (tr("Magnesium установлен. Осталось выбрать его для .jpg и других фото в параметрах Windows").to_owned(), tr("Выбрать")),
                     setup::State::Failed(e) => (tf!("Не установлено: {}", e), tr("Установить")),
                 };
                 setting(ui, tr("Открывать фото двойным щелчком"), &about, &mut |ui| {
@@ -1187,13 +1187,15 @@ impl App {
                     }
                 });
                 line(ui);
-                setting(ui, tr("Лицензии"), tr("Открытые программы, которые помогли собрать Viewer"), &mut |ui| {
+                setting(ui, tr("Лицензии"), tr("Открытые программы, которые помогли собрать Magnesium"), &mut |ui| {
                     if ui.add(Button::new(tr("Открыть")).min_size(vec2(0.0, look::ROW))).clicked() {
                         if let Err(e) = files::show_licenses() {
                             self.say(Err(tf!("Не открылось: {}", e)));
                         }
                     }
                 });
+                line(ui);
+                setting(ui, concat!("Magnesium ", env!("CARGO_PKG_VERSION")), &tf!("Автор: {}", env!("CARGO_PKG_AUTHORS")), &mut |_| {});
             });
             close.inner
         });
@@ -2253,17 +2255,18 @@ fn sane_window(mut window: ViewportBuilder) -> ViewportBuilder {
 
 fn main() -> eframe::Result {
     if std::env::args().nth(1).is_some_and(|a| a == "--uninstall") {
-        let saved = eframe::storage_dir("Viewer").and_then(|d| std::fs::read_to_string(d.join("app.ron")).ok()).unwrap_or_default();
+        let saved = eframe::storage_dir("Magnesium").and_then(|d| std::fs::read_to_string(d.join("app.ron")).ok()).unwrap_or_default();
         lang::set(lang::LANGS.iter().position(|l| saved.contains(&format!("\"lang\": \"{}\"", l.0))).unwrap_or(0));
         setup::uninstall();
         return Ok(());
     }
+    setup::bring_settings();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default().with_inner_size(USUAL).with_min_inner_size(LEAST).with_transparent(true).with_icon(look::window_icon()),
         window_builder: Some(Box::new(sane_window)),
         ..Default::default()
     };
-    eframe::run_native("Viewer", options, Box::new(|cc| Ok(Box::new(App::from_args(cc)))))
+    eframe::run_native("Magnesium", options, Box::new(|cc| Ok(Box::new(App::from_args(cc)))))
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ impl Drop for Handle {
 
 fn fetch(host: &str, path: &str, most: usize) -> Result<Vec<u8>> {
     unsafe {
-        let session = Handle::new(WinHttpOpen(&HSTRING::from(concat!("Viewer/", env!("CARGO_PKG_VERSION"))), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
+        let session = Handle::new(WinHttpOpen(&HSTRING::from(concat!("Magnesium/", env!("CARGO_PKG_VERSION"))), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
         WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 20_000)?;
         let server = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0))?;
         let request = Handle::new(WinHttpOpenRequest(server.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE))?;

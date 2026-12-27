@@ -6,11 +6,11 @@ $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
 $env:CARGO_TARGET_DIR = "$PSScriptRoot\target\share"
 cargo build --release --locked --offline
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-$exe = "$env:CARGO_TARGET_DIR\release\viewer.exe"
+$exe = "$env:CARGO_TARGET_DIR\release\magnesium.exe"
 $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe))
 foreach ($word in $env:USERNAME, $PSScriptRoot, 'vcruntime140') {
     foreach ($form in $word, ($word.ToCharArray() -join "`0")) {
-        if ($text.IndexOf($form, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$word is inside viewer.exe" }
+        if ($text.IndexOf($form, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$word is inside magnesium.exe" }
     }
 }
 $exe

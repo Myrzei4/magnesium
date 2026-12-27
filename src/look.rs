@@ -282,20 +282,5 @@ pub fn row(ui: &mut Ui, icon: &str, name: &str, meta: &str, indent: f32, selecte
 }
 
 pub fn window_icon() -> IconData {
-    const SIDE: i32 = 64;
-    let mut rgba = Vec::new();
-    for y in 0..SIDE {
-        for x in 0..SIDE {
-            let inside = |m: i32| (m..SIDE - m).contains(&x) && (m + 6..SIDE - m - 6).contains(&y);
-            let hills = y > 22 + (x - 24).abs() || y > 28 + (x - 42).abs();
-            rgba.extend(match () {
-                _ if !inside(2) => [0; 4],
-                _ if !inside(8) => ACCENT.to_array(),
-                _ if !inside(12) => [0; 4],
-                _ if hills => [85, 85, 91, 255],
-                _ => [237, 237, 237, 255],
-            });
-        }
-    }
-    IconData { rgba, width: SIDE as u32, height: SIDE as u32 }
+    eframe::icon_data::from_png_bytes(include_bytes!("../icon.png")).unwrap()
 }

@@ -1,4 +1,4 @@
-﻿Viewer uses the open-source software listed below. Thank you to its authors.
+﻿Magnesium uses the open-source software listed below. Thank you to its authors.
 
 ================================================================================
 ab_glyph 0.2.33

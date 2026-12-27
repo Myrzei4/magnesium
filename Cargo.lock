@@ -1463,6 +1463,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "magnesium"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "eframe",
+ "flate2",
+ "raw-window-handle",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "winresource",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2637,19 +2650,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "viewer"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "eframe",
- "flate2",
- "raw-window-handle",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "winresource",
-]
 
 [[package]]
 name = "wasm-bindgen"

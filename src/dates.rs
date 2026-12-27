@@ -159,7 +159,7 @@ impl App {
             };
             let color = if new.is_none() && !job.text.trim().is_empty() { look::danger() } else { look::secondary() };
             ui.add(Label::new(RichText::new(note).color(color)).wrap());
-            ui.add(Label::new(RichText::new(tr("Сами файлы не меняются, исправление видно в Viewer")).small().color(look::muted())).wrap());
+            ui.add(Label::new(RichText::new(tr("Сами файлы не меняются, исправление видно в Magnesium")).small().color(look::muted())).wrap());
             ui.add_space(12.0);
             let enter = ui.input(|i| i.key_pressed(Key::Enter)) && field.response.lost_focus();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

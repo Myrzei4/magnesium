@@ -18,7 +18,8 @@ use windows::{
     },
 };
 
-const TYPE: &str = "Viewer.Photo";
+const NAME: &str = "Magnesium";
+const FORMER: &str = "Viewer";
 
 type Value = (String, String, String);
 
@@ -31,6 +32,7 @@ pub enum State {
 }
 
 struct Places {
+    name: &'static str,
     dir: PathBuf,
     menu: PathBuf,
     desktop: PathBuf,
@@ -38,9 +40,10 @@ struct Places {
 }
 
 impl Places {
-    fn real() -> Option<Self> {
+    fn real(name: &'static str) -> Option<Self> {
         Some(Self {
-            dir: known_folder(&FOLDERID_UserProgramFiles)?.join("Viewer"),
+            name,
+            dir: known_folder(&FOLDERID_UserProgramFiles)?.join(name),
             menu: known_folder(&FOLDERID_Programs)?,
             desktop: known_folder(&FOLDERID_Desktop)?,
             registry: "Software".into(),
@@ -48,17 +51,29 @@ impl Places {
     }
 
     fn exe(&self) -> PathBuf {
-        self.dir.join("viewer.exe")
+        self.dir.join(format!("{}.exe", self.name.to_lowercase()))
+    }
+
+    fn old_exe(&self) -> PathBuf {
+        self.dir.join(format!("{}-old.exe", self.name.to_lowercase()))
+    }
+
+    fn links(&self) -> [PathBuf; 2] {
+        [&self.menu, &self.desktop].map(|d| d.join(format!("{}.lnk", self.name)))
+    }
+
+    fn kind(&self) -> String {
+        format!("{}.Photo", self.name)
     }
 
     fn keys(&self) -> [String; 3] {
-        [format!("Classes\\{TYPE}"), "Viewer".into(), "Microsoft\\Windows\\CurrentVersion\\Uninstall\\Viewer".into()].map(|k| format!("{}\\{k}", self.registry))
+        [format!("Classes\\{}", self.kind()), self.name.into(), format!("Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}", self.name)].map(|k| format!("{}\\{k}", self.registry))
     }
 
     fn shared(&self) -> Vec<Value> {
         let root = &self.registry;
-        let mut all = vec![(format!("{root}\\RegisteredApplications"), "Viewer".into(), format!("{root}\\Viewer\\Capabilities"))];
-        all.extend(library::EXTENSIONS.iter().map(|e| (format!("{root}\\Classes\\.{e}\\OpenWithProgids"), TYPE.into(), String::new())));
+        let mut all = vec![(format!("{root}\\RegisteredApplications"), self.name.into(), format!("{root}\\{}\\Capabilities", self.name))];
+        all.extend(library::EXTENSIONS.iter().map(|e| (format!("{root}\\Classes\\.{e}\\OpenWithProgids"), self.kind(), String::new())));
         all
     }
 
@@ -70,16 +85,16 @@ impl Places {
             (class.clone(), "", tr("Фото")),
             (format!("{class}\\DefaultIcon"), "", &icon),
             (format!("{class}\\shell\\open\\command"), "", &format!("\"{exe}\" \"%1\"")),
-            (format!("{own}\\Capabilities"), "ApplicationName", "Viewer"),
+            (format!("{own}\\Capabilities"), "ApplicationName", self.name),
             (format!("{own}\\Capabilities"), "ApplicationDescription", tr("Просмотр фотографий")),
             (format!("{own}\\Capabilities"), "ApplicationIcon", &icon),
-            (uninstall.clone(), "DisplayName", "Viewer"),
+            (uninstall.clone(), "DisplayName", self.name),
             (uninstall.clone(), "DisplayIcon", &exe),
             (uninstall.clone(), "DisplayVersion", env!("CARGO_PKG_VERSION")),
             (uninstall.clone(), "InstallLocation", &self.dir.display().to_string()),
             (uninstall, "UninstallString", &format!("\"{exe}\" --uninstall")),
         ].map(|(key, name, value)| (key, name.into(), value.into())).into();
-        all.extend(library::EXTENSIONS.iter().map(|e| (format!("{own}\\Capabilities\\FileAssociations"), format!(".{e}"), TYPE.into())));
+        all.extend(library::EXTENSIONS.iter().map(|e| (format!("{own}\\Capabilities\\FileAssociations"), format!(".{e}"), self.kind())));
         all.extend(self.shared());
         all
     }
@@ -107,12 +122,12 @@ fn shortcut(at: &Path, exe: &Path) -> windows::core::Result<()> {
     }
 }
 
-fn install(places: &Places, from: &Path) -> io::Result<()> {
+fn install(places: &Places, former: &Places, from: &Path) -> io::Result<()> {
     let exe = places.exe();
     let first = !exe.exists();
     fs::create_dir_all(&places.dir)?;
     // Запущенный файл Windows не даёт перезаписать, но даёт переименовать.
-    let old = places.dir.join("viewer-old.exe");
+    let old = places.old_exe();
     if !first {
         fs::rename(&exe, &old)?;
     }
@@ -122,16 +137,23 @@ fn install(places: &Places, from: &Path) -> io::Result<()> {
         return Err(e);
     }
     let _ = fs::remove_file(&old);
-    shortcut(&places.menu.join("Viewer.lnk"), &exe)?;
-    if first {
-        shortcut(&places.desktop.join("Viewer.lnk"), &exe)?;
+    let [menu, desktop] = places.links();
+    shortcut(&menu, &exe)?;
+    if first && (!former.exe().exists() || former.links()[1].exists()) {
+        shortcut(&desktop, &exe)?;
     }
-    places.values().iter().try_for_each(write)
+    places.values().iter().try_for_each(write)?;
+    if former.exe().exists() {
+        forget(former)?;
+        let _ = fs::remove_file(former.old_exe());
+        let _ = fs::remove_file(former.exe());
+        let _ = fs::remove_dir(&former.dir);
+    }
+    Ok(())
 }
 
 fn forget(places: &Places) -> io::Result<()> {
-    for dir in [&places.menu, &places.desktop] {
-        let link = dir.join("Viewer.lnk");
+    for link in places.links() {
         if link.exists() {
             fs::remove_file(link)?;
         }
@@ -145,15 +167,29 @@ fn forget(places: &Places) -> io::Result<()> {
     Ok(())
 }
 
+pub fn bring_settings() {
+    let place = |name| eframe::storage_dir(name).and_then(|d| Some(d.parent()?.to_owned()));
+    if let (Some(former), Some(new)) = (place(FORMER), place(NAME)) {
+        bring(&former, &new);
+    }
+}
+
+fn bring(former: &Path, new: &Path) {
+    if !new.exists() && former.exists() {
+        let _ = fs::rename(former, new);
+    }
+}
+
 fn announce() {
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 }
 
 pub fn state() -> State {
-    let (Some(places), Ok(here)) = (Places::real(), std::env::current_exe()) else { return State::Missing };
+    let (Some(places), Some(former), Ok(here)) = (Places::real(NAME), Places::real(FORMER), std::env::current_exe()) else { return State::Missing };
     let exe = places.exe();
     let same = || Some(fs::metadata(&exe).ok()?.len() == fs::metadata(&here).ok()?.len() && fs::read(&exe).ok()? == fs::read(&here).ok()?);
     match exe.exists() {
+        false if former.exe().exists() => State::Other,
         false => State::Missing,
         true if here == exe || same() == Some(true) => State::Ready,
         true => State::Other,
@@ -161,7 +197,7 @@ pub fn state() -> State {
 }
 
 pub fn run() -> State {
-    let result = Places::real().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)).and_then(|places| install(&places, &std::env::current_exe()?));
+    let result = Places::real(NAME).zip(Places::real(FORMER)).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)).and_then(|(places, former)| install(&places, &former, &std::env::current_exe()?));
     announce();
     match result {
         Ok(()) => State::Ready,
@@ -171,19 +207,19 @@ pub fn run() -> State {
 
 pub fn choose_default() -> io::Result<()> {
     // Не через explorer.exe: адрес с параметром он не понимает и открывает обычную папку.
-    Ok(crate::files::open("ms-settings:defaultapps?registeredAppUser=Viewer")?)
+    Ok(crate::files::open("ms-settings:defaultapps?registeredAppUser=Magnesium")?)
 }
 
 pub fn uninstall() {
-    let Some(places) = Places::real() else { return };
+    let Some(places) = Places::real(NAME) else { return };
     let result = forget(&places);
     announce();
     let (text, icon) = match &result {
-        Ok(()) => (tr("Viewer удалён. Фото, звёздочки и настройки остались на месте.").to_owned(), MB_ICONINFORMATION),
-        Err(e) => (tf!("Viewer удалён не полностью: {}", e), MB_ICONWARNING),
+        Ok(()) => (tr("Magnesium удалён. Фото, звёздочки и настройки остались на месте.").to_owned(), MB_ICONINFORMATION),
+        Err(e) => (tf!("Magnesium удалён не полностью: {}", e), MB_ICONWARNING),
     };
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("Viewer"), icon) };
-    let (exe, old) = (places.exe(), places.dir.join("viewer-old.exe"));
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(NAME), icon) };
+    let (exe, old) = (places.exe(), places.old_exe());
     let line = format!("/d /c ping -n 3 127.0.0.1 >nul & del /q \"{}\" \"{}\" & rmdir \"{}\"", exe.display(), old.display(), places.dir.display());
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = Command::new("cmd.exe").raw_arg(line).current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW).spawn();
@@ -206,7 +242,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("viewer-setup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let root = format!("Software\\ViewerTest{}", std::process::id());
-        let places = Places { dir: dir.join("Мои программы"), menu: dir.join("menu"), desktop: dir.join("desktop"), registry: root.clone() };
+        let place = |name: &'static str| Places { name, dir: dir.join("Мои программы").join(name), menu: dir.join("menu"), desktop: dir.join("desktop"), registry: root.clone() };
+        let (places, former) = (place(NAME), place(FORMER));
+        let kind = &places.kind()[..];
         for d in [&places.menu, &places.desktop] {
             fs::create_dir_all(d).unwrap();
         }
@@ -214,24 +252,43 @@ mod tests {
         fs::write(&new, "1").unwrap();
         let other = (format!("{root}\\Classes\\.jpg\\OpenWithProgids"), "Other.Photo".to_owned(), String::from("x"));
         write(&other).unwrap();
-        install(&places, &new).unwrap();
+        install(&former, &places, &new).unwrap();
+        assert!(former.exe().ends_with("viewer.exe") && former.links().iter().all(|l| l.exists()));
+        install(&places, &former, &new).unwrap();
+        assert!(!former.dir.exists() && former.links().iter().all(|l| !l.exists()) && read(&other.0, "Viewer.Photo").is_none());
+        assert!(former.keys().iter().all(|k| read(k, "").is_none() && read(k, "DisplayName").is_none()));
         let exe = places.exe();
-        assert_eq!(read(&format!("{root}\\Classes\\{TYPE}\\shell\\open\\command"), ""), Some(format!("\"{}\" \"%1\"", exe.display())));
-        assert_eq!(read(&format!("{root}\\Viewer\\Capabilities\\FileAssociations"), ".jpg").as_deref(), Some(TYPE));
-        assert_eq!(read(&other.0, TYPE).as_deref(), Some(""));
-        let links = || [&places.menu, &places.desktop].map(|d| d.join("Viewer.lnk").exists());
+        assert_eq!(read(&format!("{root}\\Classes\\{kind}\\shell\\open\\command"), ""), Some(format!("\"{}\" \"%1\"", exe.display())));
+        assert_eq!(read(&format!("{root}\\{NAME}\\Capabilities\\FileAssociations"), ".jpg").as_deref(), Some(kind));
+        assert_eq!(read(&other.0, kind).as_deref(), Some(""));
+        let links = || places.links().map(|l| l.exists());
         assert_eq!(links(), [true, true]);
-        fs::remove_file(places.desktop.join("Viewer.lnk")).unwrap();
+        fs::remove_file(&places.links()[1]).unwrap();
         fs::write(&new, "2").unwrap();
-        install(&places, &new).unwrap();
+        install(&places, &former, &new).unwrap();
         assert_eq!((fs::read_to_string(&exe).unwrap().as_str(), links(), fs::read_dir(&places.dir).unwrap().count()), ("2", [true, false], 1));
-        assert!(install(&places, &dir.join("нет.exe")).is_err());
+        assert!(install(&places, &former, &dir.join("нет.exe")).is_err());
         assert_eq!(fs::read_to_string(&exe).unwrap(), "2");
         forget(&places).unwrap();
         forget(&places).unwrap();
-        assert_eq!((links(), read(&other.0, TYPE), read(&other.0, &other.1).as_deref()), ([false, false], None, Some("x")));
+        assert_eq!((links(), read(&other.0, kind), read(&other.0, &other.1).as_deref()), ([false, false], None, Some("x")));
         assert!(places.keys().iter().all(|k| read(k, "").is_none() && read(k, "DisplayName").is_none()));
         gone(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(root)) }).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn settings_move_once() {
+        let dir = std::env::temp_dir().join(format!("viewer-bring-{}", std::process::id()));
+        let (old, new) = (dir.join(FORMER), dir.join(NAME));
+        fs::create_dir_all(old.join("data/map")).unwrap();
+        fs::write(old.join("data/app.ron"), "1").unwrap();
+        bring(&old, &new);
+        assert!(!old.exists() && new.join("data/map").exists());
+        fs::create_dir_all(old.join("data")).unwrap();
+        fs::write(old.join("data/app.ron"), "2").unwrap();
+        bring(&old, &new);
+        assert_eq!(fs::read_to_string(new.join("data/app.ron")).unwrap(), "1");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
