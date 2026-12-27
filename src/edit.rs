@@ -583,7 +583,7 @@ impl App {
             if sketch::choice(ui, tr("Отдельной копией"), tr("Рядом появится новое фото, оригинал не изменится")).clicked() {
                 edit.save(ctx, How::Copy);
             }
-            if !ora::is_ora(&edit.path) {
+            if !ora::is_ora(&edit.path) && !crate::formats::keeps_original(&edit.path) {
                 ui.add_space(8.0);
                 if sketch::choice(ui, tr("Вместо оригинала"), tr(sketch::REPLACE)).clicked() {
                     edit.save(ctx, How::Replace(self.window));

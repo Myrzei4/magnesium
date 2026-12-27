@@ -1,4 +1,5 @@
 use crate::{
+    formats,
     file_name, files,
     image::{self, file_size, Decoder},
     import::Item,
@@ -358,6 +359,7 @@ pub fn check(paths: &[PathBuf], tell: &Tell) -> End {
     let (good, mut skipped) = (good.into_inner().unwrap(), vec![]);
     for (path, why) in std::mem::take(&mut *bad.lock().unwrap()) {
         match why {
+            None if formats::own(&path) => skipped.push(format!("{}: {}", path.display(), formats::why(&path))),
             None if PLAIN.contains(&&kind(&path)[..]) || good.contains(&kind(&path)) => found(&path, true),
             None => skipped.push(format!("{}: {}", path.display(), tr("Windows не открывает такие файлы"))),
             Some(why) => skipped.push(format!("{}: {why}", path.display())),

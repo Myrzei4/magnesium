@@ -1,6 +1,6 @@
 use crate::lang::{tr, tf};
 use eframe::egui::{vec2, ColorImage};
-use crate::library::{Date, Inside};
+use crate::{formats, library::{Date, Inside}};
 use std::path::Path;
 use windows::{
     core::{w, Interface, Result, BSTR, GUID, HSTRING, PCSTR, PCWSTR, PSTR, PWSTR},
@@ -21,7 +21,7 @@ use windows::{
 };
 
 pub struct Decoder {
-    wic: IWICImagingFactory,
+    pub wic: IWICImagingFactory,
     screen: Option<IWICColorContext>,
 }
 
@@ -47,14 +47,21 @@ impl Decoder {
             let bytes = crate::ora::Zip::open(path).and_then(|mut z| z.read("Thumbnails/thumbnail.png")).map_err(broken)?;
             self.read(&bytes, side)
         };
+        if formats::own(path) && !crate::files::in_cloud(path) {
+            return self.load(path, side);
+        }
         self.shell_thumbnail(path, side).or_else(|e| if crate::files::in_cloud(path) { Err(e) } else if crate::ora::is_ora(path) { small().or_else(|_| self.load(path, side)) } else { self.load(path, side) })
     }
 
     pub fn size(&self, path: &Path) -> Result<[u32; 2]> {
+        if formats::own(path) {
+            let size = self.load(path, 64)?.source_size;
+            return Ok([size.x as u32, size.y as u32]);
+        }
         let (mut w, mut h) = (0, 0);
         unsafe {
             let file = self.wic.CreateDecoderFromFilename(&crate::files::long(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-            file.GetFrame(0)?.GetSize(&mut w, &mut h)?;
+            formats::main_frame(&file)?.GetSize(&mut w, &mut h)?;
         }
         Ok([w, h])
     }
@@ -99,25 +106,39 @@ impl Decoder {
             let bytes = crate::ora::Zip::open(path).and_then(|mut z| z.read("mergedimage.png")).map_err(broken)?;
             return self.read(&bytes, max_side);
         }
-        self.decode(max_side, |wic| unsafe {
+        if formats::own(path) {
+            let raw = formats::read(path, max_side)?;
+            unsafe {
+                let (source, profile) = formats::bitmap(&self.wic, &raw)?;
+                let mut image = self.finish(source, profile, WICBitmapTransformRotate0, max_side)?;
+                image.source_size = raw.original;
+                return Ok(image);
+            }
+        }
+        let whole = self.decode(max_side, |wic| unsafe {
             wic.CreateDecoderFromFilename(&crate::files::long(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
-        })
+        });
+        whole.or_else(|e| self.read(&formats::icon(path).ok_or(e)?, max_side))
     }
 
     pub fn read(&self, bytes: &[u8], max_side: u32) -> Result<ColorImage> {
-        self.decode(max_side, |wic| unsafe {
-            let stream = SHCreateMemStream(Some(bytes)).ok_or(windows::Win32::Foundation::E_OUTOFMEMORY)?;
-            wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-        })
+        let stream = unsafe { SHCreateMemStream(Some(bytes)) }.ok_or(windows::Win32::Foundation::E_OUTOFMEMORY)?;
+        self.read_stream(&stream, max_side)
+    }
+
+    pub fn read_stream(&self, stream: &IStream, max_side: u32) -> Result<ColorImage> {
+        self.decode(max_side, |wic| unsafe { wic.CreateDecoderFromStream(stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand) })
     }
 
     fn decode(&self, max_side: u32, open: impl Fn(&IWICImagingFactory) -> Result<IWICBitmapDecoder>) -> Result<ColorImage> {
         unsafe {
-            let decoder = open(&self.wic)?;
-            let frame = decoder.GetFrame(0)?;
-            let transform = orientation(&frame);
-            let profile = self.profile(&frame);
-            let mut source: IWICBitmapSource = frame.cast()?;
+            let frame = formats::main_frame(&open(&self.wic)?)?;
+            self.finish(frame.cast()?, self.profile(&frame), orientation(&frame), max_side)
+        }
+    }
+
+    unsafe fn finish(&self, mut source: IWICBitmapSource, profile: Option<IWICColorContext>, transform: WICBitmapTransformOptions, max_side: u32) -> Result<ColorImage> {
+        {
             let (mut w, mut h) = (0, 0);
             source.GetSize(&mut w, &mut h)?;
             let sideways = transform.0 & WICBitmapTransformRotate90.0 != 0;
@@ -158,7 +179,7 @@ impl Decoder {
         contexts.into_iter().find(adobe_rgb)
     }
 
-    unsafe fn managed(&self, source: &IWICBitmapSource, profile: Option<IWICColorContext>) -> Result<ColorImage> {
+    pub unsafe fn managed(&self, source: &IWICBitmapSource, profile: Option<IWICColorContext>) -> Result<ColorImage> {
         if let Some(image) = profile.and_then(|p| self.transform(source, &p).ok()) {
             return Ok(image);
         }
@@ -518,9 +539,12 @@ pub fn inside(decoder: Option<&Decoder>, path: &Path) -> Inside {
     }
     let date = Some(date(decoder, path));
     let Some(decoder) = decoder.filter(|_| !crate::files::in_cloud(path)) else { return Inside { date, ..Default::default() } };
+    if formats::own(path) {
+        return Inside { date, size: decoder.size(path).unwrap_or_default(), ..Default::default() };
+    }
     let read = || unsafe {
         let decoder = decoder.wic.CreateDecoderFromFilename(&crate::files::long(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-        let frame = decoder.GetFrame(0)?;
+        let frame = formats::main_frame(&decoder)?;
         let mut found = Inside::default();
         let [w, h] = &mut found.size;
         frame.GetSize(w, h)?;
@@ -570,8 +594,17 @@ fn exposure(seconds: f64) -> String {
 
 impl Decoder {
     unsafe fn shot(&self, path: &Path, out: &mut Vec<(&'static str, String)>) -> Result<()> {
+        if formats::vector(path) {
+            out.push((tr("Размер"), tr("векторный рисунок").into()));
+            return Ok(());
+        }
+        if formats::own(path) {
+            let [w, h] = self.size(path)?;
+            out.push((tr("Размер"), tf!("{} × {}, {} Мп", w, h, number(w as f64 * h as f64 / 1e6))));
+            return Ok(());
+        }
         let decoder = self.wic.CreateDecoderFromFilename(&crate::files::long(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-        let frame = decoder.GetFrame(0)?;
+        let frame = formats::main_frame(&decoder)?;
         if let Ok(reader) = frame.GetMetadataQueryReader() {
             let value = |name: PCWSTR| {
                 let mut value = PROPVARIANT::default();
@@ -652,7 +685,7 @@ unsafe fn orientation(frame: &IWICBitmapFrameDecode) -> WICBitmapTransformOption
     }
 }
 
-fn is_srgb(icc: &[u8]) -> bool {
+pub fn is_srgb(icc: &[u8]) -> bool {
     let name = b"sRGB IEC61966";
     icc.windows(name.len()).any(|w| w == name)
 }

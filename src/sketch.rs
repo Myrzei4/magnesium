@@ -989,7 +989,7 @@ pub fn deliver(path: &Path, copy: PathBuf, how: &How) -> Saved {
 pub fn write_photo(path: &Path, photo: &ColorImage, word: &str) -> Result<PathBuf, String> {
     let source = ora::is_ora(path).then(|| ora::open(path).ok()?.1.source).flatten();
     let source = source.as_deref().and_then(|s| Path::new(s).file_name()).map_or(path.to_owned(), |s| path.with_file_name(s));
-    let lossless = path.extension().is_some_and(|e| ["png", "bmp", "gif", "webp"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+    let lossless = path.extension().is_some_and(|e| ["png", "bmp", "gif", "webp", "svg", "svgz", "ai", "psd", "psb", "ico", "tga"].iter().any(|x| e.eq_ignore_ascii_case(x)));
     let bytes = image::encode(photo, !lossless, &source).map_err(|e| tf!("не удалось сжать: {}", e.message()))?;
     crate::write_copy(path, word, if lossless { "png" } else { "jpg" }, &bytes)
 }
@@ -1704,7 +1704,7 @@ impl App {
             let choices = [
                 (layered, tr("Готовым фото"), tr("Рядом появится JPEG, слои сведены в один"), How::Copy),
                 (!layered, tr("Отдельной копией"), tr("Рядом появится новое фото, оригинал не изменится"), How::Copy),
-                (!layered, tr("Вместо оригинала"), tr(REPLACE), How::Replace(self.window)),
+                (!layered && !crate::formats::keeps_original(&sketch.path), tr("Вместо оригинала"), tr(REPLACE), How::Replace(self.window)),
                 (self.layered(sketch), tr("Со слоями"), if same { tr("Обновить этот файл .ora") } else { tr("Файл .ora рядом: продолжить позже или открыть в Krita. Внутри и фото без рисунка") }, How::Layers),
             ];
             for (fits, name, hint, how) in choices {

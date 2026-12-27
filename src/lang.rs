@@ -493,9 +493,7 @@ const WORDS: &[[&str; LANGS.len()]] = &[
     ["С видео так нельзя, выберите только фото", "This does not work with videos, select only photos", "З відео так не можна, виберіть лише фото", "З відэа так нельга, выберыце толькі фота", "To nie działa z filmami, wybierz tylko zdjęcia"],
     ["Видео не открылось: {}", "The video did not open: {}", "Відео не відкрилося: {}", "Відэа не адкрылася: {}", "Film się nie otworzył: {}"],
     ["Смотреть видео", "Watch video", "Дивитися відео", "Глядзець відэа", "Obejrzyj film"],
-    ["Откроется в проигрывателе Windows", "Opens in the Windows player", "Відкриється в програвачі Windows", "Адкрыецца ў прайгравальніку Windows", "Otworzy się w odtwarzaczu Windows"],
     ["Показывать видео", "Show videos", "Показувати відео", "Паказваць відэа", "Pokazuj filmy"],
-    ["Вместе с фото. Открывается в проигрывателе Windows", "Together with photos. Opens in the Windows player", "Разом із фото. Відкривається в програвачі Windows", "Разам з фота. Адкрываецца ў прайгравальніку Windows", "Razem ze zdjęciami. Otwierają się w odtwarzaczu Windows"],
     ["Длительность", "Length", "Тривалість", "Працягласць", "Długość"],
     ["Вернуть цвета", "Restore colors", "Повернути кольори", "Вярнуць колеры", "Przywróć kolory"],
     ["Для выцветших и пожелтевших снимков. Второй щелчок вернёт как было", "For faded and yellowed photos. A second click brings back the original", "Для вицвілих і пожовклих знімків. Друге клацання поверне як було", "Для выцвілых і пажаўцелых здымкаў. Другі клік верне як было", "Do wyblakłych i pożółkłych zdjęć. Drugie kliknięcie przywraca poprzedni stan"],
@@ -529,6 +527,18 @@ const WORDS: &[[&str; LANGS.len()]] = &[
     ["Обновление не скачалось. Попробуйте позже", "The update was not downloaded. Try again later", "Оновлення не завантажилося. Спробуйте пізніше", "Абнаўленне не спампавалася. Паспрабуйце пазней", "Nie pobrano aktualizacji. Spróbuj później"],
     ["Обновление не прошло проверку подписи, оно не установлено", "The update did not pass the signature check and was not installed", "Оновлення не пройшло перевірку підпису, його не встановлено", "Абнаўленне не прайшло праверку подпісу, яно не ўсталявана", "Aktualizacja nie przeszła kontroli podpisu i nie została zainstalowana"],
     ["Не обновлено: {}", "Not updated: {}", "Не оновлено: {}", "Не абноўлена: {}", "Nie zaktualizowano: {}"],
+    ["В сетке и просмотре вместе с фото", "In the grid and the viewer, together with photos", "У сітці та перегляді разом із фото", "У сетцы і праглядзе разам з фота", "W siatce i podglądzie razem ze zdjęciami"],
+    ["Windows не может проиграть это видео здесь. Возможно, поможет другой проигрыватель", "Windows cannot play this video here. Another player may help", "Windows не може відтворити це відео тут. Можливо, допоможе інший програвач", "Windows не можа прайграць гэта відэа тут. Магчыма, дапаможа іншы прайгравальнік", "Windows nie może tu odtworzyć tego filmu. Może pomóc inny odtwarzacz"],
+    ["Открыть в проигрывателе", "Open in a player", "Відкрити в програвачі", "Адкрыць у прайгравальніку", "Otwórz w odtwarzaczu"],
+    ["Пауза", "Pause", "Пауза", "Паўза", "Pauza"],
+    ["Перемотка", "Seek", "Перемотування", "Перамотка", "Przewijanie"],
+    ["Shift и стрелки: на 5 секунд", "Shift and arrows: 5 seconds", "Shift і стрілки: на 5 секунд", "Shift і стрэлкі: на 5 секунд", "Shift i strzałki: o 5 sekund"],
+    ["Включить звук", "Unmute", "Увімкнути звук", "Уключыць гук", "Włącz dźwięk"],
+    ["Выключить звук", "Mute", "Вимкнути звук", "Выключыць гук", "Wycisz"],
+    ["Громкость", "Volume", "Гучність", "Гучнасць", "Głośność"],
+    ["В этом файле Illustrator нет картинки для просмотра. Сохраните его с совместимостью с PDF", "This Illustrator file has no picture to show. Save it with PDF compatibility", "У цьому файлі Illustrator немає зображення для перегляду. Збережіть його із сумісністю з PDF", "У гэтым файле Illustrator няма выявы для прагляду. Захавайце яго з сумяшчальнасцю з PDF", "Ten plik Illustratora nie ma obrazu do podglądu. Zapisz go ze zgodnością z PDF"],
+    ["В этом файле Photoshop нет готовой картинки. Сохраните его с максимальной совместимостью", "This Photoshop file has no ready picture. Save it with maximum compatibility", "У цьому файлі Photoshop немає готового зображення. Збережіть його з максимальною сумісністю", "У гэтым файле Photoshop няма гатовай выявы. Захавайце яго з максімальнай сумяшчальнасцю", "Ten plik Photoshopa nie ma gotowego obrazu. Zapisz go z maksymalną zgodnością"],
+    ["векторный рисунок", "vector drawing", "векторний малюнок", "вектарны малюнак", "rysunek wektorowy"],
     ["Рамка обрезки", "Crop frame", "Рамка обрізання", "Рамка абрэзкі", "Ramka kadrowania"],
     ["Получилось не для всех фото: {} из {}. Остальные с тех пор изменились", "Done for some photos only: {} of {}. The rest have changed since", "Вийшло не для всіх фото: {} із {}. Решта відтоді змінилася", "Атрымалася не для ўсіх фота: {} з {}. Астатнія з таго часу змяніліся", "Udało się nie dla wszystkich zdjęć: {} z {}. Pozostałe od tego czasu się zmieniły"],
     ["Повторять нечего", "Nothing to redo", "Повторювати нічого", "Паўтараць няма чаго", "Nie ma czego ponawiać"],
@@ -634,7 +644,7 @@ mod tests {
         for (file, code) in [
             ("main", include_str!("main.rs")), ("sketch", include_str!("sketch.rs")), ("image", include_str!("image.rs")), ("files", include_str!("files.rs")),
             ("repair", include_str!("repair.rs")), ("library", include_str!("library.rs")), ("edit", include_str!("edit.rs")), ("group", include_str!("group.rs")), ("twins", include_str!("twins.rs")), ("watch", include_str!("watch.rs")), ("shell", include_str!("shell.rs")), ("setup", include_str!("setup.rs")), ("ora", include_str!("ora.rs")), ("look", include_str!("look.rs")),
-            ("timeline", include_str!("timeline.rs")), ("rename", include_str!("rename.rs")), ("cutout", include_str!("cutout.rs")), ("tags", include_str!("tags.rs")), ("scans", include_str!("scans.rs")), ("words", include_str!("words.rs")), ("map", include_str!("map.rs")), ("update", include_str!("update.rs")), ("import", include_str!("import.rs")), ("safety", include_str!("safety.rs")), ("device", include_str!("device.rs")), ("dates", include_str!("dates.rs")), ("albums", include_str!("albums.rs")), ("share", include_str!("share.rs")), ("compare", include_str!("compare.rs")), ("progressive", include_str!("repair/progressive.rs")),
+            ("timeline", include_str!("timeline.rs")), ("rename", include_str!("rename.rs")), ("cutout", include_str!("cutout.rs")), ("tags", include_str!("tags.rs")), ("scans", include_str!("scans.rs")), ("words", include_str!("words.rs")), ("map", include_str!("map.rs")), ("update", include_str!("update.rs")), ("video", include_str!("video.rs")), ("formats", include_str!("formats.rs")), ("import", include_str!("import.rs")), ("safety", include_str!("safety.rs")), ("device", include_str!("device.rs")), ("dates", include_str!("dates.rs")), ("albums", include_str!("albums.rs")), ("share", include_str!("share.rs")), ("compare", include_str!("compare.rs")), ("progressive", include_str!("repair/progressive.rs")),
         ] {
             let code = code.split("#[cfg(test)]\nmod").next().unwrap().split("#[cfg(test)]\npub mod").next().unwrap();
             for line in code.lines().filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with("[\"")) {

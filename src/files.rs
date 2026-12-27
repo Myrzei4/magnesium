@@ -242,7 +242,7 @@ pub fn addons(path: &Path) -> &'static [(&'static str, &'static str)] {
         "heic" | "heif" => &[HEIF, ("HEVC Video Extensions", "9NMZLZ57R3T7")],
         "avif" => &[HEIF, ("AV1 Video Extension", "9MVZQVXJBQ9V")],
         "jxl" => &[("JPEG XL Image Extension", "9MZPRTH5C0TB")],
-        "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" | "raf" => &[("Raw Image Extension", "9NCTDW2W1BH8")],
+        raw if crate::library::RAW.contains(&raw) => &[("Raw Image Extension", "9NCTDW2W1BH8")],
         _ => &[],
     }
 }

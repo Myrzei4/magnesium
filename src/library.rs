@@ -13,7 +13,13 @@ static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
 pub const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif",
-    "avif", "jxl", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "ora",
+    "avif", "jxl", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "ora", "svg", "svgz", "ai",
+    "psd", "psb", "ico", "tga", "3fr", "crw", "dcr", "erf", "fff", "iiq", "kdc", "mef", "mos", "mrw",
+    "nrw", "pef", "rwl", "sr2", "srf", "srw", "x3f",
+];
+pub const RAW: &[&str] = &[
+    "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "3fr", "crw", "dcr", "erf", "fff", "iiq",
+    "kdc", "mef", "mos", "mrw", "nrw", "pef", "rwl", "sr2", "srf", "srw", "x3f",
 ];
 
 const VIDEO: [&str; 10] = ["mp4", "mov", "m4v", "avi", "mts", "m2ts", "3gp", "mpg", "mpeg", "mkv"];

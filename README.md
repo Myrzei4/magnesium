@@ -17,11 +17,30 @@ Named after the magnesium flash that photographers once used to light their shot
 - **Organizes** with stars, tags, captions and albums, corrects wrong capture dates, and finds identical and similar photos.
 - **Edits:** crop, horizon, light and color, red eyes, faded prints, drawing on photos, background removal, splitting scans.
 - **Protects:** backups with every file verified, a check for damaged photos, and repair for some broken JPEGs.
+- **Plays** videos right in the window, next to the photos.
 - **Imports** new photos from a phone or memory card into folders by date.
 
 The interface is available in English, Russian, Ukrainian, Belarusian and Polish.
 
 ![Editing: crop frame and horizon](docs/edit.webp)
+
+## Supported formats
+
+| Kind | Extensions |
+|---|---|
+| Photos | `jpg` `jpeg` `jpe` `jfif` `png` `bmp` `tif` `tiff` `webp` `gif` |
+| Phone photos and newer formats | `heic` `heif` `avif` `jxl` |
+| Camera RAW | `cr2` `cr3` `crw` `nef` `nrw` `arw` `sr2` `srf` `dng` `orf` `rw2` `rwl` `raf` `pef` `srw` `x3f` `3fr` `fff` `iiq` `mef` `mos` `mrw` `erf` `dcr` `kdc` |
+| Vector | `svg` `svgz` `ai` |
+| Design files | `psd` `psb` `ora` |
+| Icons and textures | `ico` `tga` |
+| Video | `mp4` `mov` `m4v` `avi` `mkv` `mts` `m2ts` `mpg` `mpeg` `3gp` |
+
+- Animated GIF and WebP files play. Animation inside SVG does not.
+- HEIC, AVIF, JPEG XL and RAW need free extensions from Microsoft Store. If one is missing, the program shows a button for it.
+- `ai` files must be saved with PDF compatibility, `psd` and `psb` files with maximum compatibility. Lab and multichannel images are not supported.
+- Vector and design files, icons, GIFs and RAW photos are never replaced: edits are saved as a separate copy.
+- Whether a video plays depends on the codecs in Windows.
 
 ## Getting started
 

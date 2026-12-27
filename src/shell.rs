@@ -511,6 +511,10 @@ impl App {
         if !video && item(ui, icon::PRINT, tr("Печать"), "Ctrl+P") {
             self.print(group, &ctx);
         }
+        if single && video && item(ui, icon::OPEN, tr("Открыть в проигрывателе"), "") {
+            self.player = None;
+            self.play(&self.path(first));
+        }
         if single {
             if item(ui, icon::REVEAL, tr("Показать в проводнике"), "Ctrl+E") {
                 self.reveal(first);
@@ -597,6 +601,7 @@ impl App {
                     let offer = self.offer.as_ref().filter(|o| text.as_ref() == Some(&o.0)).map(|o| match o.1 {
                         Offer::Import(_) => tr("Импорт"),
                         Offer::Damaged => tr("Показать"),
+                        Offer::Player(_) => tr("Открыть"),
                     });
                     let width = ui.available_width() - if undo || offer.is_some() { 160.0 } else { 48.0 };
                     let label = look::cut(ui, &text.unwrap_or_default(), width, color);
@@ -607,10 +612,11 @@ impl App {
                         self.undo(false, ui.ctx());
                     }
                     if offer.is_some_and(|name| ui.add(Button::new(name).min_size(vec2(0.0, look::ROW))).clicked()) {
-                        (self.info, self.report) = (None, String::new());
+                        (self.error, self.info, self.report) = (None, None, String::new());
                         match self.offer.take() {
                             Some((_, Offer::Import(source))) => self.ask_import(source, ui.ctx()),
                             Some((_, Offer::Damaged)) => self.show_place(Place::Damaged),
+                            Some((_, Offer::Player(path))) => self.play(&path),
                             None => {}
                         }
                     }

@@ -6,6 +6,7 @@ mod dates;
 mod device;
 mod edit;
 mod files;
+mod formats;
 mod graph;
 mod group;
 mod image;
@@ -28,6 +29,7 @@ mod tags;
 mod timeline;
 mod twins;
 mod update;
+mod video;
 mod watch;
 
 use crate::lang::{tr, tf};
@@ -157,7 +159,11 @@ impl Images {
                         Size::Screen => decoder.load(&key.0, SCREEN_SIDE.min(limit())),
                         Size::Original => decoder.load(&key.0, limit()),
                     };
-                    if tx.send((key, screen.clone(), image.ok())).is_err() {
+                    let mut image = image.ok();
+                    if let Some(image) = image.as_mut().filter(|_| formats::own(&key.0)) {
+                        formats::sheet(image);
+                    }
+                    if tx.send((key, screen.clone(), image)).is_err() {
                         return;
                     }
                     ctx.request_repaint();
@@ -252,6 +258,7 @@ enum Place {
 enum Offer {
     Import(import::Source),
     Damaged,
+    Player(PathBuf),
 }
 
 struct App {
@@ -312,6 +319,11 @@ struct App {
     day: String,
     day_hidden: String,
     update: update::Update,
+    player: Option<video::Player>,
+    motion: Option<formats::Motion>,
+    play_now: bool,
+    volume: f32,
+    mute: bool,
     caption: Option<Draft>,
     tag: String,
     selected: usize,
@@ -408,6 +420,8 @@ impl App {
         library::NO_VIDEO.store(load("video").is_some_and(|t| t == "false"), Relaxed);
         app.map.on = load("map").is_some_and(|t| t == "true");
         app.day_hidden = load("day_hidden").unwrap_or_default();
+        app.volume = load("volume").and_then(|t| t.parse().ok()).unwrap_or(0.8_f32).clamp(0.0, 1.0);
+        app.mute = load("mute").is_some_and(|t| t == "true");
         app.update.on = load("updates").and_then(|t| t.parse().ok());
         app.update.day = load("update_day").unwrap_or_default();
         app.known = app.store.as_deref().map(timeline::load).unwrap_or_default();
@@ -474,6 +488,11 @@ impl App {
             day: String::new(),
             day_hidden: String::new(),
             update: update::Update { on: Some(false), ..Default::default() },
+            player: None,
+            motion: None,
+            play_now: false,
+            volume: 0.8,
+            mute: false,
             caption: None,
             tag: String::new(),
             selected: 0,
@@ -825,9 +844,7 @@ impl App {
 
     fn view(&mut self, on: bool) {
         if on && !self.viewing && self.show.is_none() {
-            if let Some(path) = self.selected_path().filter(|p| library::is_video(p)) {
-                return self.play(&path);
-            }
+            self.play_now = self.selected_path().is_some_and(|p| library::is_video(&p));
         }
         self.viewing = on;
         if on {
@@ -1119,7 +1136,7 @@ impl App {
                 });
                 line(ui);
                 let mut on = !library::NO_VIDEO.load(Relaxed);
-                setting(ui, tr("Показывать видео"), tr("Вместе с фото. Открывается в проигрывателе Windows"), &mut |ui| {
+                setting(ui, tr("Показывать видео"), tr("В сетке и просмотре вместе с фото"), &mut |ui| {
                     look::switch(ui, &mut on, tr("Показывать видео"));
                 });
                 if on == library::NO_VIDEO.swap(!on, Relaxed) {
@@ -1273,6 +1290,9 @@ impl App {
         if list.is_empty() {
             return;
         }
+        if self.video_keys(ctx) {
+            return;
+        }
         let pressed = |k| ctx.input(|i| i.key_pressed(k));
         let (last, old) = (list.len() - 1, self.selected);
         if pressed(Key::ArrowRight) || (self.viewing && pressed(Key::PageDown)) {
@@ -1309,7 +1329,10 @@ impl App {
         }
         let (group, single) = (self.targets(list), self.picked.is_empty());
         if pressed(Key::Space) {
-            self.toggle_star(&group);
+            match self.selected_path().filter(|p| self.viewing && library::is_video(p)) {
+                Some(path) => self.toggle_video(&path, ctx),
+                None => self.toggle_star(&group),
+            }
         }
         if pressed(Key::I) && ctx.input(|i| i.modifiers.is_none()) {
             self.details_open = !self.details_open;
@@ -1347,6 +1370,8 @@ impl App {
         }
         if pressed(Key::Enter) {
             self.view(!self.viewing);
+        } else if pressed(Key::Escape) && self.cinema(ctx) {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         } else if self.viewing && pressed(Key::Escape) {
             self.view(false);
         } else if pressed(Key::Escape) {
@@ -1843,6 +1868,9 @@ impl App {
             .map(path_at)
             .collect();
 
+        if self.video(ui, &path, area, &response) {
+            return;
+        }
         let ppp = ui.ctx().pixels_per_point();
         let screen = self.images.get(&path, Size::Screen);
         let shown_now = match &screen {
@@ -1861,7 +1889,16 @@ impl App {
             let rect = self.pan_zoom(ui, &response, area, base, goal, response.drag_delta() + vec2(ui.input(|i| i.smooth_scroll_delta.x), 0.0));
             let shown = rect.size();
             let mut loading = false;
-            if screen.is_some() && !video {
+            if screen.is_some() && formats::moves(&path) {
+                let key = (path.clone(), image.texture.id());
+                if self.motion.as_ref().is_none_or(|m| m.key != key) {
+                    self.motion = Some(formats::Motion::new(key, self.images.screen.clone(), ui.ctx()));
+                }
+            }
+            let moving = self.motion.as_mut().filter(|m| m.key.0 == path).and_then(|m| m.show(ui.ctx()));
+            if let Some(texture) = moving {
+                image.texture = texture;
+            } else if screen.is_some() && !video {
                 (image, loading) = self.sharpest(&path, image, shown * ppp);
             }
             let next = Shown { path: path.clone(), texture: image.texture, rect, turns };
@@ -1882,20 +1919,20 @@ impl App {
             if screen.is_some() && self.show.is_none() && !files::addons(&path).is_empty() {
                 return self.addons(ui, &path, area);
             }
-            let text = if screen.is_some() { tr("Не удалось открыть файл") } else { tr("Загрузка…") };
+            let text = if screen.is_some() { formats::why(&path) } else { tr("Загрузка…") };
             ui.painter().text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::GRAY);
         }
         for p in around.iter().filter(|p| !files::in_cloud(p)) {
             self.images.get(p, Size::Screen);
         }
-        if library::is_video(&path) && self.show.is_none() {
+        if library::is_video(&path) && self.show.is_none() && self.player.is_none() {
             let circle = Rect::from_center_size(area.center(), Vec2::splat(88.0));
             let play = ui.interact(circle, ui.id().with("play"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             play.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tr("Смотреть видео")));
             ui.painter().circle_filled(circle.center(), 40.0, Color32::from_black_alpha(if play.hovered() { 210 } else { 160 }));
             ui.painter().text(circle.center() + vec2(3.0, 0.0), Align2::CENTER_CENTER, icon::PLAY, look::icons(32.0), Color32::WHITE);
-            if play.on_hover_text(tr("Откроется в проигрывателе Windows")).clicked() || response.double_clicked() {
-                self.play(&path);
+            if play.on_hover_text(tr("пробел")).clicked() {
+                self.toggle_video(&path, ui.ctx());
             }
         }
     }
@@ -2118,6 +2155,8 @@ impl App {
         }
         self.refresh_timeline(ctx);
         self.receive_update(ctx);
+        self.mind_player(ctx);
+        self.motion.take_if(|_| !self.viewing);
         self.run_twins(ctx);
         if self.run_show(ctx) || self.run_compare(ctx) || self.run_sketch(ctx) || self.run_edit(ctx) || self.run_cutout(ctx) || self.run_scans(ctx) {
             return;
@@ -2148,15 +2187,20 @@ impl App {
         if self.viewing {
             let frame = egui::Frame::NONE.fill(SHADE);
             let bar = frame.inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 });
-            TopBottomPanel::top("photo bar").exact_height(48.0).frame(bar).show_separator_line(false).show(ctx, |ui| self.photo_bar(ui, &list));
+            let cinema = self.cinema(ctx);
+            if !cinema {
+                TopBottomPanel::top("photo bar").exact_height(48.0).frame(bar).show_separator_line(false).show(ctx, |ui| self.photo_bar(ui, &list));
+            }
             let list = self.list();
             if list.is_empty() || !self.viewing || self.sketch.is_some() || self.edit.is_some() || self.cutout.is_some() || self.scans.is_some() {
                 return ctx.request_repaint();
             }
             self.selected = self.selected.min(list.len() - 1);
-            TopBottomPanel::bottom("strip").exact_height(88.0).frame(frame.inner_margin(Margin { top: 6, ..Default::default() })).show_separator_line(false).show(ctx, |ui| self.filmstrip(ui, &list));
+            if !cinema {
+                TopBottomPanel::bottom("strip").exact_height(88.0).frame(frame.inner_margin(Margin { top: 6, ..Default::default() })).show_separator_line(false).show(ctx, |ui| self.filmstrip(ui, &list));
+            }
             let caption = self.caption_of(list[self.selected]);
-            if !caption.is_empty() {
+            if !caption.is_empty() && !cinema {
                 TopBottomPanel::bottom("caption").exact_height(32.0).frame(frame).show_separator_line(false).show(ctx, |ui| {
                     ui.centered_and_justified(|ui| ui.add(Label::new(RichText::new(caption).color(look::secondary())).truncate()));
                 });
@@ -2258,6 +2302,8 @@ impl eframe::App for App {
         storage.set_string("video", (!library::NO_VIDEO.load(Relaxed)).to_string());
         storage.set_string("map", self.map.on.to_string());
         storage.set_string("day_hidden", self.day_hidden.clone());
+        storage.set_string("volume", self.volume.to_string());
+        storage.set_string("mute", self.mute.to_string());
         storage.set_string("updates", self.update.on.map_or(String::new(), |on| on.to_string()));
         storage.set_string("update_day", self.update.day.clone());
         storage.set_string("backup", self.backup.as_ref().map_or(String::new(), |p| p.to_string_lossy().into_owned()));

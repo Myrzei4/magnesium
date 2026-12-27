@@ -94,6 +94,7 @@ unsafe extern "system" fn listen(window: HWND, message: u32, what: WPARAM, about
             let held = HELD.lock().unwrap().iter().find(|h| h.note == note).cloned();
             if let Some(held) = held {
                 held.release();
+                crate::video::let_go();
             }
         }
     } else {
