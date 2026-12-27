@@ -281,14 +281,15 @@ impl App {
         let (mut changed, mut added, mut rewritten) = (renamed, false, HashSet::new());
         for mut new in new {
             let Some(&i) = places.get(&new.path) else {
-                new.date = self.known.get(&new.path).filter(|k| k.0 == new.stamp).map(|k| k.1.clone());
+                new.recall(&self.known);
                 photos.push(new);
                 added = true;
                 continue;
             };
             let old = &mut photos[i];
-            changed |= (old.starred, old.turns, &old.albums, &old.caption) != (new.starred, new.turns, &new.albums, &new.caption);
-            (old.starred, old.turns, old.albums, old.caption) = (new.starred, new.turns, new.albums, new.caption);
+            changed |= (old.starred, old.turns, &old.albums, &old.caption, &old.tags) != (new.starred, new.turns, &new.albums, &new.caption, &new.tags);
+            (old.starred, old.turns, old.albums, old.caption, old.tags) = (new.starred, new.turns, new.albums, new.caption, new.tags);
+            old.index();
             if old.stamp != new.stamp && new.stamp != (0, 0) {
                 if old.stamp != (0, 0) {
                     old.date = None;

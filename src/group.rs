@@ -31,6 +31,7 @@ pub enum Undo {
     Marks { star: bool, marks: Vec<(PathBuf, u8, u8)> },
     Moved(Vec<(PathBuf, PathBuf)>),
     Albums(Vec<crate::albums::Change>),
+    Text(&'static str, Vec<crate::tags::Change>),
 }
 
 pub fn named(paths: &[PathBuf]) -> String {
@@ -147,11 +148,12 @@ impl App {
         (self.undo, self.redo) = (vec![], vec![]);
     }
 
-    fn push_step(&mut self, step: Undo, redo: bool) {
+    pub fn push_step(&mut self, step: Undo, redo: bool) {
         let empty = match &step {
             Undo::Marks { marks, .. } => marks.is_empty(),
             Undo::Moved(files) => files.is_empty(),
             Undo::Albums(files) => files.is_empty(),
+            Undo::Text(_, files) => files.is_empty(),
         };
         if !empty {
             if redo { &mut self.redo } else { &mut self.undo }.push(step);
@@ -166,6 +168,7 @@ impl App {
             None if again => self.say(Err(tr("Повторять нечего").into())),
             None => self.say(Err(tr("Отменять нечего. Удалённые фото можно вернуть из корзины Windows").into())),
             Some(Undo::Moved(files)) => self.run_transfer(files, true, Some(again), ctx),
+            Some(Undo::Text(key, files)) => self.undo_text(key, files, again),
             Some(Undo::Albums(files)) => {
                 let old: HashMap<_, _> = files.iter().map(|(path, old, new)| (path, (old, new))).collect();
                 let group: Vec<At> = self.folders.iter().enumerate().flat_map(|(f, x)| x.photos.iter().enumerate().map(move |(p, x)| ((f, p), x)))
@@ -272,7 +275,9 @@ impl App {
         let new: HashMap<_, _> = done.iter().cloned().collect();
         let mut photos: Vec<Photo> = self.folders.iter().flat_map(|f| &f.photos).filter_map(|p| {
             let path = new.get(&p.path)?.clone();
-            Some(Photo { key: file_name(&path).to_lowercase(), path, ..p.clone() })
+            let mut photo = Photo { path, ..p.clone() };
+            photo.index();
+            Some(photo)
         }).collect();
         let dirs: HashSet<_> = done.iter().filter_map(|d| Some(d.1.parent()?.to_owned())).collect();
         if photos.len() < done.len() {

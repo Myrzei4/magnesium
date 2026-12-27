@@ -174,9 +174,9 @@ impl App {
         if let Some((done, total)) = self.twins_progress().filter(|_| self.on_twins()) {
             return Some(tf!("Сравниваю фото: {} из {}", done, total));
         }
-        if self.dates.is_some() && (self.on_timeline() || self.searching_dates()) {
+        if self.dates.is_some() && (self.on_timeline() || self.searching()) {
             let left = self.folders.iter().flat_map(|f| &f.photos).filter(|p| p.date.is_none()).count();
-            return Some(tf!("Читаю даты, осталось: {}", left));
+            return Some(tf!("Читаю сведения о фото, осталось: {}", left));
         }
         None
     }
@@ -299,7 +299,7 @@ impl App {
         let ui = &mut ui;
         let clear = !self.query.is_empty() && icon_button(ui, icon::CLOSE, tr("Отменить поиск"), "Esc").clicked();
         let field = TextEdit::singleline(&mut self.query).id(search).frame(false).hint_text(tr("Поиск"));
-        let field = ui.add(field.desired_width(f32::INFINITY)).on_hover_text(tr("Ctrl+F. По именам файлов и папок и по дате съёмки:\n2019, июль 2019, 3 июля, 03.07.2019\n2018–2020, июнь–август 2019, с 3 по 15 июля"));
+        let field = ui.add(field.desired_width(f32::INFINITY)).on_hover_text(tr("Ctrl+F. По именам файлов и папок, меткам и дате съёмки:\n2019, июль 2019, 3 июля, 03.07.2019\n2018–2020, июнь–август 2019, с 3 по 15 июля"));
         if std::mem::take(&mut self.find) {
             field.request_focus();
         }

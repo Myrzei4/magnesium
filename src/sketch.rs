@@ -1115,8 +1115,8 @@ impl App {
             kept = kept.and(crate::library::set_turns(&new, 0));
         }
         photo.turns = 0;
-        photo.key = crate::file_name(&new).to_lowercase();
         photo.path = new;
+        photo.index();
         photo.stamp = (0, 0);
         if let Err(e) = kept {
             self.error = Some(tf!("Пометка не обновлена: {}", e));

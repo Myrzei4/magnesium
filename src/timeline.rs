@@ -69,17 +69,17 @@ impl Shelf {
     }
 }
 
-pub type Known = HashMap<PathBuf, (Stamp, Date)>;
+pub type Known = HashMap<PathBuf, (Stamp, Date, String)>;
 
 pub fn load(file: &Path) -> Known {
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let line = |line: &str| {
-        let mut parts = line.splitn(5, '\t');
+        let mut parts = line.splitn(6, '\t');
         let mut next = || parts.next();
         let stamp = (next()?.parse().ok()?, next()?.parse().ok()?);
         let taken = next()? == "1";
-        let text = next()?.to_owned();
-        Some((PathBuf::from(next()?), (stamp, Date { text, taken })))
+        let (text, tags) = (next()?.to_owned(), next()?.to_owned());
+        Some((PathBuf::from(next()?), (stamp, Date { text, taken }, tags)))
     };
     text.lines().filter_map(line).collect()
 }
@@ -88,9 +88,9 @@ pub fn save(file: &Path, known: &Known) -> std::io::Result<()> {
     std::fs::create_dir_all(file.parent().unwrap_or(file))?;
     let draft = file.with_extension("tmp");
     let mut out = std::io::BufWriter::new(std::fs::File::create(&draft)?);
-    for (path, ((changed, size), date)) in known {
+    for (path, ((changed, size), date, tags)) in known {
         let Some(path) = path.to_str() else { continue };
-        writeln!(out, "{changed}\t{size}\t{}\t{}\t{path}", date.taken as u8, date.text)?;
+        writeln!(out, "{changed}\t{size}\t{}\t{}\t{tags}\t{path}", date.taken as u8, date.text)?;
     }
     out.into_inner()?.sync_all()?;
     std::fs::rename(draft, file)
@@ -120,13 +120,13 @@ mod tests {
         assert!(load(&file).is_empty());
         let date = |text: &str, taken| Date { text: text.into(), taken };
         let known = Known::from([
-            (PathBuf::from("C:\\Фото\\1 2.jpg"), ((u64::MAX, 5), date("2019:07:03 10:00:00", true))),
-            (PathBuf::from("C:\\2.png"), ((1, 0), date("", false))),
+            (PathBuf::from("C:\\Фото\\1 2.jpg"), ((u64::MAX, 5), date("2019:07:03 10:00:00", true), "море,Дом у реки".into())),
+            (PathBuf::from("C:\\2.png"), ((1, 0), date("", false), String::new())),
         ]);
         save(&file, &known).unwrap();
         save(&file, &known).unwrap();
         assert_eq!(load(&file), known);
-        std::fs::write(&file, "мусор\n1\t2\t1\t2019\n").unwrap();
+        std::fs::write(&file, "мусор\n1\t2\t1\t2019\tC:\\1.jpg\n").unwrap();
         assert!(load(&file).is_empty());
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }

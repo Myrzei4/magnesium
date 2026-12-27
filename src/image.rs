@@ -3,16 +3,16 @@ use eframe::egui::{vec2, ColorImage};
 use crate::library::Date;
 use std::path::Path;
 use windows::{
-    core::{w, Interface, Result, BSTR, GUID, HSTRING, PCWSTR, PWSTR},
+    core::{w, Interface, Result, BSTR, GUID, HSTRING, PCSTR, PCWSTR, PSTR, PWSTR},
     Win32::{
         Foundation::{COLORREF, FILETIME, GENERIC_READ, HWND, RECT, SIZE, SYSTEMTIME},
         Graphics::{Gdi::*, Imaging::*},
         System::{
             Com::{
-                StructuredStorage::{PROPBAG2, PROPVARIANT},
+                StructuredStorage::{InitPropVariantFromStringVector, PROPBAG2, PROPVARIANT},
                 *,
             },
-            Variant::VT_LPSTR,
+            Variant::{VT_LPSTR, VT_VECTOR},
             Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
         },
         UI::{ColorSystem::GetICMProfileW, Shell::*},
@@ -317,6 +317,11 @@ unsafe fn copy_details(wic: &IWICImagingFactory, source: &Path, frame: &IWICBitm
     if let Some(text) = caption_in(&reader).filter(|_| with_place) {
         let _ = writer.SetMetadataByName(w!("System.Title"), &PROPVARIANT::from(&text[..]));
     }
+    let tags: Vec<HSTRING> = crate::tags::split(&tags_in(&reader)).iter().filter(|_| with_place).map(HSTRING::from).collect();
+    if !tags.is_empty() {
+        let list: Vec<PCWSTR> = tags.iter().map(|t| PCWSTR(t.as_ptr())).collect();
+        let _ = InitPropVariantFromStringVector(Some(&list)).and_then(|v| writer.SetMetadataByName(w!("System.Keywords"), &v));
+    }
     let main = [271, 272, 315, 33432].map(|t| ("", t));
     let exif = [33434, 33437, 34850, 34855, 36867, 36868, 37380, 37385, 37386, 41989, 42036].map(|t| ("/exif", t));
     let place = [0, 1, 2, 3, 4, 5, 6, 7, 29].map(|t| ("/gps", t));
@@ -406,13 +411,63 @@ unsafe fn caption_in(reader: &IWICMetadataQueryReader) -> Option<String> {
         w!("/xmp/dc:description/x-default"), w!("/ifd/xmp/dc:description/x-default"), w!("/xmp/dc:title/x-default"), w!("/ifd/xmp/dc:title/x-default"),
     ];
     names.into_iter().find_map(|name| {
-        let mut value = PROPVARIANT::default();
-        reader.GetMetadataByName(name, &mut value).ok()?;
-        let inner = &value.Anonymous.Anonymous;
-        let bytes = (inner.vt == VT_LPSTR && !inner.Anonymous.pszVal.is_null()).then(|| inner.Anonymous.pszVal.as_bytes().to_vec());
-        let text = bytes.and_then(|b| String::from_utf8(b).ok()).or_else(|| Some(BSTR::try_from(&value).ok()?.to_string()))?;
-        Some(text.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty())
+        plain(reader, name).into_iter().next()
     })
+}
+
+unsafe fn plain(reader: &IWICMetadataQueryReader, name: PCWSTR) -> Vec<String> {
+    let mut value = PROPVARIANT::default();
+    if reader.GetMetadataByName(name, &mut value).is_err() {
+        return vec![];
+    }
+    let decode = |text: PSTR| {
+        if text.is_null() {
+            return String::new();
+        }
+        String::from_utf8(text.as_bytes().to_vec()).unwrap_or_else(|_| {
+            let mut wide = vec![0; text.as_bytes().len() + 1];
+            SHAnsiToUnicode(PCSTR(text.0), &mut wide);
+            String::from_utf16_lossy(&wide)
+        })
+    };
+    let inner = &value.Anonymous.Anonymous;
+    let texts = if inner.vt == VT_LPSTR {
+        vec![decode(inner.Anonymous.pszVal)]
+    } else if inner.vt.0 == VT_LPSTR.0 | VT_VECTOR.0 && !inner.Anonymous.calpstr.pElems.is_null() {
+        let list = &inner.Anonymous.calpstr;
+        std::slice::from_raw_parts(list.pElems, list.cElems as usize).iter().map(|t| decode(*t)).collect()
+    } else {
+        BSTR::try_from(&value).map(|t| t.to_string()).into_iter().collect()
+    };
+    let clean = |t: String| t.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    texts.into_iter().map(clean).filter(|t| !t.is_empty()).collect()
+}
+
+pub fn tags(decoder: Option<&Decoder>, path: &Path) -> String {
+    let Some(decoder) = decoder.filter(|_| !crate::files::in_cloud(path)) else { return String::new() };
+    let read = || unsafe {
+        let decoder = decoder.wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        Result::Ok(tags_in(&decoder.GetFrame(0)?.GetMetadataQueryReader()?))
+    };
+    read().unwrap_or_default()
+}
+
+unsafe fn tags_in(reader: &IWICMetadataQueryReader) -> String {
+    let mut all = vec![];
+    for name in [w!("/app13/irb/8bimiptc/iptc/{str=Keywords}"), w!("/ifd/iptc/{str=Keywords}"), w!("/ifd/irb/8bimiptc/iptc/{str=Keywords}")] {
+        all.extend(plain(reader, name));
+    }
+    for root in ["/xmp", "/ifd/xmp"] {
+        for n in 0..1000 {
+            let name = HSTRING::from(format!("{root}/dc:subject/{{ulong={n}}}"));
+            let found = plain(reader, PCWSTR(name.as_ptr()));
+            if found.is_empty() {
+                break;
+            }
+            all.extend(found);
+        }
+    }
+    crate::tags::split(&all.join(",")).join(",")
 }
 
 pub fn file_size(bytes: u64) -> String {
@@ -678,6 +733,24 @@ mod tests {
         assert_eq!(caption(&saved), None);
         let xmp = "http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:description><rdf:Alt><rdf:li xml:lang='x-default'>Дом у реки</rdf:li></rdf:Alt></dc:description></rdf:Description></rdf:RDF></x:xmpmeta>";
         assert_eq!(with(0xe1, xmp.as_bytes()).as_deref(), Some("Дом у реки"));
+        let words = |bytes: &[&[u8]], utf8: bool| {
+            let mut records = if utf8 { b"\x1c\x01\x5a\x00\x03\x1b%G".to_vec() } else { vec![] };
+            bytes.iter().for_each(|t| records.extend([&[0x1c, 2, 25], &(t.len() as u16).to_be_bytes()[..], t].concat()));
+            let mut body = [&b"Photoshop 3.0\0"[..], b"8BIM\x04\x04\0\0", &(records.len() as u32).to_be_bytes(), &records].concat();
+            body.extend(vec![0; records.len() % 2]);
+            body
+        };
+        let decoder = Decoder::new().unwrap();
+        with(0xed, &words(&["Море".as_bytes(), "дом у реки".as_bytes(), "море".as_bytes()], true));
+        assert_eq!(tags(Some(&decoder), &file), "Море,дом у реки");
+        std::fs::write(&saved, encode(&photo, true, &file).unwrap()).unwrap();
+        assert_eq!(tags(Some(&decoder), &saved), "Море,дом у реки", "метки остаются в изменённом фото");
+        std::fs::write(&saved, encode_small(&photo, &file).unwrap()).unwrap();
+        assert_eq!(tags(Some(&decoder), &saved), "");
+        with(0xed, &words(&[b"lake"], false));
+        assert_eq!(tags(Some(&decoder), &file), "lake");
+        with(0xe1, xmp.replace("dc:description", "dc:subject").replace("rdf:Alt", "rdf:Bag").replace("</rdf:li>", "</rdf:li><rdf:li>лето</rdf:li>").replace(" xml:lang='x-default'", "").as_bytes());
+        assert_eq!(tags(Some(&decoder), &file), "Дом у реки,лето");
         assert_eq!((caption(&data.join("plain.jpg")), caption(&data.join("p3.png"))), (None, None));
         std::fs::remove_file(&file).unwrap();
         std::fs::remove_file(&saved).unwrap();

@@ -266,6 +266,28 @@ pub struct Photo {
     pub stamp: Stamp,
     pub albums: Vec<String>,
     pub caption: Option<String>,
+    pub tags: Option<String>,
+    pub inside: String,
+}
+
+impl Photo {
+    pub fn tags(&self) -> &str {
+        self.tags.as_deref().unwrap_or(&self.inside)
+    }
+
+    pub fn index(&mut self) {
+        self.key = file_name(&self.path).to_lowercase();
+        if !self.tags().is_empty() {
+            self.key = format!("{}\n{}", self.key, self.tags().to_lowercase());
+        }
+    }
+
+    pub fn recall(&mut self, known: &crate::timeline::Known) {
+        if let Some((_, date, inside)) = known.get(&self.path).filter(|k| k.0 == self.stamp && k.0 != (0, 0)) {
+            (self.date, self.inside) = (Some(date.clone()), inside.clone());
+            self.index();
+        }
+    }
 }
 
 pub type Stamp = (u64, u64);
@@ -327,7 +349,7 @@ pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
     let ini = if files.is_empty() { String::new() } else { own_marks(dir) };
     let marks = marks(ini.as_bytes());
     let (mut members, names) = albums(&ini);
-    let mut captions = captions(&ini);
+    let (mut captions, mut tags) = (texts(&ini, "caption"), texts(&ini, "keywords"));
     let photos = files
         .into_iter()
         .map(|path| {
@@ -336,7 +358,10 @@ pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
             let stamp = stamps.get(&path).copied().unwrap_or_default();
             let albums = members.remove(&key).unwrap_or_default();
             let caption = captions.remove(&key);
-            Photo { path, key, starred, turns, date: None, stamp, albums, caption }
+            let tags = tags.remove(&key).map(|t| crate::tags::split(&t).join(","));
+            let mut photo = Photo { path, key, starred, turns, date: None, stamp, albums, caption, tags, inside: String::new() };
+            photo.index();
+            photo
         })
         .collect();
     Some((Folder { path: dir.to_owned(), photos, albums: names }, dirs))
@@ -379,20 +404,16 @@ fn marks(ini: &[u8]) -> HashMap<String, (bool, u8)> {
     out
 }
 
-fn captions(ini: &str) -> HashMap<String, String> {
+fn texts(ini: &str, wanted: &str) -> HashMap<String, String> {
     let (mut current, mut out) = (String::new(), HashMap::new());
     for line in ini.lines() {
         if let Some(name) = section(line) {
             current = name;
-        } else if let Some((_, text)) = line.split_once('=').filter(|(key, _)| key.trim().eq_ignore_ascii_case("caption")) {
+        } else if let Some((_, text)) = line.split_once('=').filter(|(key, _)| key.trim().eq_ignore_ascii_case(wanted)) {
             out.insert(current.clone(), text.trim().to_owned());
         }
     }
     out
-}
-
-pub fn set_caption(photo: &Path, text: Option<String>) -> io::Result<()> {
-    set_values(photo.parent().unwrap_or(photo), "caption", &[(file_name(photo), text)])
 }
 
 fn albums(ini: &str) -> (HashMap<String, Vec<String>>, Vec<(String, String)>) {
@@ -469,6 +490,10 @@ pub fn set_turns(photo: &Path, turns: u8) -> io::Result<()> {
 #[cfg(test)]
 pub fn set_star(photo: &Path, on: bool) -> io::Result<()> {
     set_values(photo.parent().unwrap_or(photo), "star", &[(file_name(photo), on.then(|| "yes".into()))])
+}
+
+pub fn set_text(photo: &Path, key: &str, text: &str) -> io::Result<()> {
+    set_values(photo.parent().unwrap_or(photo), key, &[(file_name(photo), Some(text.into()))])
 }
 
 pub fn turns_text(turns: u8) -> Option<String> {
