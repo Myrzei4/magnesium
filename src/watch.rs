@@ -285,6 +285,8 @@ impl App {
         let (mut changed, mut added, mut rewritten) = (renamed, false, HashSet::new());
         for mut new in new {
             let Some(&i) = places.get(&new.path) else {
+                new.recall_words(&self.words.seen);
+                new.index();
                 new.recall(&self.known);
                 photos.push(new);
                 added = true;
@@ -296,7 +298,8 @@ impl App {
             old.index();
             if old.stamp != new.stamp && new.stamp != (0, 0) {
                 if old.stamp != (0, 0) {
-                    (old.date, old.inside.date) = (None, None);
+                    (old.date, old.inside.date, old.words) = (None, None, None);
+                    old.index();
                     rewritten.insert(new.path);
                 }
                 old.stamp = new.stamp;

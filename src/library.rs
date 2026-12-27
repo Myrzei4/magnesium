@@ -320,6 +320,7 @@ pub struct Photo {
     pub caption: Option<String>,
     pub tags: Option<String>,
     pub fixed: Option<String>,
+    pub words: Option<String>,
     pub inside: Inside,
 }
 
@@ -341,13 +342,19 @@ impl Photo {
         let fixed = |date: &Date| self.fixed.clone().map_or_else(|| date.clone(), |text| Date { text, taken: true });
         self.date = self.inside.date.as_ref().map(fixed);
         let mut key = file_name(&self.path);
-        for more in [self.tags(), self.caption.as_deref().unwrap_or(&self.inside.caption), &self.inside.gear] {
+        for more in [self.tags(), self.caption.as_deref().unwrap_or(&self.inside.caption), &self.inside.gear, self.words.as_deref().unwrap_or("")] {
             if !more.is_empty() {
                 key += "\n";
                 key += more;
             }
         }
         self.key = key.to_lowercase();
+    }
+
+    pub fn recall_words(&mut self, seen: &crate::words::Seen) {
+        if let Some((_, words)) = seen.get(&self.path).filter(|s| s.0 == self.stamp && s.0 != (0, 0)) {
+            self.words = Some(words.clone());
+        }
     }
 
     pub fn recall(&mut self, known: &crate::timeline::Known) {
@@ -428,7 +435,7 @@ pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
             let caption = captions.remove(&key);
             let tags = tags.remove(&key).map(|t| crate::tags::split(&t).join(","));
             let fixed = dates.remove(&key).filter(|d| crate::dates::seconds(d).is_some());
-            let mut photo = Photo { path, key, starred, turns, date: None, stamp, albums, caption, tags, fixed, inside: Inside::default() };
+            let mut photo = Photo { path, key, starred, turns, date: None, stamp, albums, caption, tags, fixed, words: None, inside: Inside::default() };
             photo.index();
             photo
         })
@@ -783,7 +790,7 @@ mod tests {
 
     #[test]
     fn sizes_in_search() {
-        let mut photo = Photo { path: "C:\\1.jpg".into(), key: String::new(), starred: false, turns: 0, date: None, stamp: (1, 6 << 20), albums: vec![], caption: None, tags: None, fixed: None, inside: Inside::default() };
+        let mut photo = Photo { path: "C:\\1.jpg".into(), key: String::new(), starred: false, turns: 0, date: None, stamp: (1, 6 << 20), albums: vec![], caption: None, tags: None, fixed: None, words: None, inside: Inside::default() };
         photo.inside = Inside { size: [4000, 3000], gear: "Canon EOS 5D\nEF 50mm f/1.8".into(), caption: "Дом у реки".into(), ..Default::default() };
         photo.index();
         let fits = |query: &str| terms(query).iter().all(|t| t.fits(&photo));

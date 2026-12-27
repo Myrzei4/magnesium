@@ -118,7 +118,7 @@ impl App {
             for (p, v) in marks {
                 let photo = &mut folder.photos[p];
                 done.push((photo.path.clone(), shown(photo, star), v));
-                if star { photo.starred = v > 0 } else { photo.turns = v }
+                if star { photo.starred = v > 0 } else { (photo.turns, photo.words) = (v, None) }
             }
         }
         (done, Ok(()))

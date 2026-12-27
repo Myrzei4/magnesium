@@ -20,6 +20,8 @@ mod share;
 mod shell;
 mod sketch;
 mod import;
+mod map;
+mod words;
 mod safety;
 mod tags;
 mod timeline;
@@ -240,6 +242,7 @@ enum Place {
     Twins,
     Album(u64),
     Damaged,
+    Day,
 }
 
 enum Offer {
@@ -298,8 +301,12 @@ struct App {
     store: Option<PathBuf>,
     unsaved: bool,
     details_open: bool,
-    details: Option<(PathBuf, Rows, String)>,
-    details_rx: Option<mpsc::Receiver<(PathBuf, Rows, String)>>,
+    details: Option<(PathBuf, Rows, String, Option<[f64; 2]>)>,
+    details_rx: Option<mpsc::Receiver<(PathBuf, Rows, String, Option<[f64; 2]>)>>,
+    words: words::Words,
+    map: map::Map,
+    day: String,
+    day_hidden: String,
     caption: Option<Draft>,
     tag: String,
     selected: usize,
@@ -389,6 +396,11 @@ impl App {
         app.details_open = load("details").is_some_and(|t| t == "true");
         app.store = eframe::storage_dir("Viewer").map(|d| d.join("photos.tsv"));
         let _ = app.store.as_ref().map(|s| std::fs::remove_file(s.with_file_name("dates.tsv")));
+        if load("words").is_some_and(|t| t == "true") {
+            app.switch_words(true);
+        }
+        app.map.on = load("map").is_some_and(|t| t == "true");
+        app.day_hidden = load("day_hidden").unwrap_or_default();
         app.known = app.store.as_deref().map(timeline::load).unwrap_or_default();
         app
     }
@@ -448,6 +460,10 @@ impl App {
             details_open: false,
             details: None,
             details_rx: None,
+            words: Default::default(),
+            map: Default::default(),
+            day: String::new(),
+            day_hidden: String::new(),
             caption: None,
             tag: String::new(),
             selected: 0,
@@ -499,6 +515,7 @@ impl App {
         self.details = None;
         (self.damage, self.check) = (HashMap::new(), None);
         self.dates = None;
+        self.words.halt();
         self.images.cache.clear();
         self.monitor = None;
         if !matches!(self.place, Place::Timeline | Place::Twins | Place::Album(_)) {
@@ -528,7 +545,11 @@ impl App {
         loop {
             match rx.try_recv() {
                 Ok(mut folder) => {
-                    folder.photos.iter_mut().for_each(|p| p.recall(&self.known));
+                    for photo in &mut folder.photos {
+                        photo.recall_words(&self.words.seen);
+                        photo.index();
+                        photo.recall(&self.known);
+                    }
                     if self.order != Order::Name && folder.photos.iter().all(|p| p.date.is_some()) {
                         folder.arrange(self.order);
                     }
@@ -668,7 +689,7 @@ impl App {
         }
         let fixed = fixed.filter(|t| library::set_text(&copy, "date", t).is_ok());
         let tags = own.filter(|t| library::set_text(&copy, "keywords", t).is_ok());
-        let mut new = library::Photo { path: copy, key: String::new(), starred: false, turns, date: None, stamp: (0, 0), albums: vec![], caption, tags, fixed, inside };
+        let mut new = library::Photo { path: copy, key: String::new(), starred: false, turns, date: None, stamp: (0, 0), albums: vec![], caption, tags, fixed, words: None, inside };
         new.index();
         self.folders[f].photos.insert(p + 1, new);
         self.restack();
@@ -695,6 +716,7 @@ impl App {
             Place::Folder(_) => return vec![],
             Place::Timeline | Place::Twins => return self.timeline.clone(),
             Place::Starred => (0..self.folders.len()).flat_map(all).filter(|&(f, p)| self.folders[f].photos[p].starred).collect(),
+            Place::Day => return self.this_day(),
             Place::Damaged => (0..self.folders.len()).flat_map(all).filter(|&at| self.is_damaged(at)).collect(),
             Place::Album(id) => (0..self.folders.len()).flat_map(all).filter(|&(f, p)| self.folders[f].photos[p].albums.iter().any(|t| albums::id(t) == id)).collect(),
         };
@@ -718,6 +740,7 @@ impl App {
         if self.place != Place::Timeline {
             return;
         }
+        self.count_day();
         let photo = |&(f, p): &(usize, usize)| &self.folders[f].photos[p];
         let mut all: Vec<_> = (0..self.folders.len()).flat_map(|f| (0..self.folders[f].photos.len()).map(move |p| (f, p))).collect();
         let order = self.timeline_order();
@@ -1100,6 +1123,18 @@ impl App {
                         self.settings = false;
                         self.start_check(ui.ctx());
                     }
+                });
+                line(ui);
+                let mut on = self.words.on;
+                setting(ui, tr("Поиск по тексту на снимках"), tr("Чеки, документы, вывески. Viewer понемногу прочитает все фото средствами Windows, без интернета"), &mut |ui| {
+                    look::switch(ui, &mut on, tr("Поиск по тексту на снимках"));
+                });
+                if on != self.words.on {
+                    self.switch_words(on);
+                }
+                line(ui);
+                setting(ui, tr("Карта в сведениях"), tr("Показывает место съёмки. Карта грузится с openstreetmap.org, сайт узнаёт примерное место снимка"), &mut |ui| {
+                    look::switch(ui, &mut self.map.on, tr("Карта в сведениях"));
                 });
                 line(ui);
                 setting(ui, tr("Продвинутое редактирование"), tr("Слои, непрозрачность и файлы .ora для Krita. Когда выключено, рисование простое, как в Paint"), &mut |ui| {
@@ -1535,7 +1570,10 @@ impl App {
     fn load_details(&mut self, ctx: &Context, path: &Path) {
         if let Some(rx) = self.details_rx.take() {
             match rx.try_recv() {
-                Ok(found) => self.details = Some(found),
+                Ok(found) => {
+                    self.details = Some(found);
+                    self.retry_map();
+                }
                 Err(mpsc::TryRecvError::Empty) => self.details_rx = Some(rx),
                 Err(mpsc::TryRecvError::Disconnected) => {}
             }
@@ -1546,7 +1584,8 @@ impl App {
             let (path, ctx) = (path.to_owned(), ctx.clone());
             thread::spawn(move || {
                 let (rows, caption) = (image::details(&path), image::caption(&path).unwrap_or_default());
-                let _ = tx.send((path, rows, caption));
+                let place = image::place(&path);
+                let _ = tx.send((path, rows, caption, place));
                 ctx.request_repaint();
             });
         }
@@ -1614,10 +1653,11 @@ impl App {
         if let Some((when, date)) = photo.date.as_ref().and_then(|d| Some((d.when()?, d))) {
             rows.push((if photo.fixed.is_some() { tr("Снято, дата исправлена") } else if date.taken { tr("Снято") } else { tr("Файл изменён, даты съёмки нет") }, when));
         }
-        if let Some((_, found, _)) = self.details.as_ref().filter(|d| d.0 == photo.path) {
+        if let Some((_, found, ..)) = self.details.as_ref().filter(|d| d.0 == photo.path) {
             rows.extend(found.iter().cloned());
         }
         rows.push((tr("Папка"), self.folders[f].path.display().to_string()));
+        let place = self.details.as_ref().filter(|d| d.0 == photo.path).and_then(|d| d.3);
         let name = file_name(&photo.path);
         let frame = egui::Frame::NONE.fill(look::sidebar()).inner_margin(16);
         let mut close = false;
@@ -1637,6 +1677,9 @@ impl App {
                     ui.add_space(12.0);
                     ui.label(RichText::new(title).small().color(look::muted()));
                     ui.add(Label::new(RichText::new(value).color(look::secondary())).wrap());
+                }
+                if let Some(place) = place {
+                    self.place_field(ui, place);
                 }
             });
         });
@@ -1979,6 +2022,7 @@ impl App {
         }
         self.receive_changes();
         self.receive_dates();
+        self.run_words(ctx);
         match self.picker.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(root)) => {
                 self.picker = None;
@@ -2007,6 +2051,7 @@ impl App {
             SidePanel::left("places").default_width(232.0).min_width(200.0).frame(egui::Frame::NONE.fill(look::sidebar()).inner_margin(12)).show(ctx, |ui| self.sidebar(ui));
             let bar = egui::Frame::NONE.fill(look::page()).inner_margin(Margin { left: 16, right: 12, top: 12, bottom: 8 });
             TopBottomPanel::top("top").frame(bar).exact_height(52.0).show_separator_line(false).show(ctx, |ui| self.top_bar(ui));
+            self.day_line(ctx);
         }
         let list = self.list();
         self.selected = self.selected.min(list.len().saturating_sub(1));
@@ -2056,6 +2101,7 @@ impl App {
                         (_, Place::Twins) if self.twins_pending() => tr("Ищу одинаковые и похожие снимки…"),
                         (_, Place::Twins) => tr("Одинаковых и похожих снимков нет."),
                         (_, Place::Album(_)) => tr("В этом альбоме больше нет фото."),
+                        (_, Place::Day) => tr("Снимков за этот день больше нет."),
                         (_, Place::Damaged) => tr("Повреждённых фото больше нет."),
                         (_, Place::Starred) => tr("Пока нет фото со звёздочкой. Выберите фото и нажмите пробел."),
                         _ => tr("Здесь нет фотографий. Выберите другую папку."),
@@ -2131,6 +2177,9 @@ impl eframe::App for App {
         storage.set_string("details", self.details_open.to_string());
         storage.set_string("advanced", self.pen.advanced.to_string());
         storage.set_string("lang", lang::LANGS[lang::now()].0.to_owned());
+        storage.set_string("words", self.words.on.to_string());
+        storage.set_string("map", self.map.on.to_string());
+        storage.set_string("day_hidden", self.day_hidden.clone());
         storage.set_string("backup", self.backup.as_ref().map_or(String::new(), |p| p.to_string_lossy().into_owned()));
         storage.set_string("backup_done", self.backup_done.as_ref().map_or(String::new(), |(root, date)| format!("{date}\t{}", root.display())));
         self.save_dates();
@@ -3057,18 +3106,68 @@ mod tests {
     }
 
     #[test]
+    fn this_day_and_words() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("day", &["1.jpg", "2.jpg", "3.jpg"], &ctx);
+        let wait = |app: &mut App, time: f64| for _ in 0..1000 {
+            step(app, &ctx, time, vec![]);
+            if app.dates.is_none() && app.words.left == 0 && app.folders[0].photos.iter().all(|p| p.date.is_some() && (!app.words.on || p.words.is_some())) {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        };
+        app.show_place(Place::Timeline);
+        wait(&mut app, 0.5);
+        assert!(app.day.is_empty());
+        let today = safety::today();
+        let year: i32 = today[..4].parse().unwrap();
+        for (p, back) in [(0, 4), (1, 0), (2, 8)] {
+            app.folders[0].photos[p].fixed = Some(format!("{:04}{}", year - back, &today[4..]));
+            app.folders[0].photos[p].index();
+        }
+        app.restack();
+        press(&mut app, &ctx, 1.0, "Посмотреть");
+        assert!(app.place == Place::Day);
+        assert_eq!(app.list(), [(0, 0), (0, 2)]);
+        press(&mut app, &ctx, 2.0, "Все фото");
+        press(&mut app, &ctx, 2.5, "Скрыть до завтра");
+        assert!(!labels(&mut app, &ctx, 3.0).iter().any(|l| l == "Посмотреть"));
+        app.switch_words(true);
+        wait(&mut app, 3.5);
+        assert!(app.words.seen.len() == 3 && app.folders[0].photos.iter().all(|p| p.words.is_some()));
+        app.folders[0].photos[1].words = Some("Кассовый чек".into());
+        app.folders[0].photos[1].index();
+        app.query = "чек".into();
+        assert_eq!(app.list(), [(0, 1)]);
+        app.switch_words(false);
+        assert!(app.list().is_empty());
+        app.query.clear();
+        app.copy_words((0, 0), &ctx);
+        for _ in 0..1000 {
+            step(&mut app, &ctx, 4.0, vec![]);
+            if !app.words.copying() {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.info.is_some() && app.error.is_none());
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
     fn import_backup_and_check() {
         let ctx = Context::default();
         let (dir, mut app) = library("safety", &["архив/1.jpg", "card/DCIM/2.jpg", "disk/x.jpg"], &ctx);
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
-        std::fs::copy(data.join("dated.jpg"), dir.join("card/DCIM/2.jpg")).unwrap();
+        overwrite(&dir.join("card/DCIM/2.jpg"), &std::fs::read(data.join("dated.jpg")).unwrap());
         let photo = std::fs::read(data.join("photo.jpg")).unwrap();
         overwrite(&dir.join("архив/1.jpg"), &photo[..photo.len() / 2]);
         app.root = dir.join("архив");
         app.rescan(&ctx);
         let wait = |app: &mut App, time: f64| for _ in 0..1000 {
             step(app, &ctx, time, vec![]);
-            if app.job.is_none() && app.scan.is_none() && app.import.as_ref().is_none_or(|i| i.ready()) {
+            if app.job.is_none() && app.scan.is_none() && app.check.is_none() && app.import.as_ref().is_none_or(|i| i.ready()) {
                 break;
             }
             thread::sleep(std::time::Duration::from_millis(5));

@@ -65,10 +65,6 @@ impl App {
                 chosen = Some(place);
             }
         }
-        let damaged = self.damaged_count();
-        if damaged > 0 && row(ui, icon::REPAIR, tr("Повреждённые"), &damaged.to_string(), 0.0, self.place == Place::Damaged && !self.searching()).clicked() {
-            chosen = Some(Place::Damaged);
-        }
         let mut import = None;
         for source in self.devices.found.iter().flatten() {
             let line = row(ui, if source.phone { icon::PHONE } else { icon::CARD }, &source.name, "", 0.0, false);
@@ -78,6 +74,10 @@ impl App {
         }
         if let Some(source) = import {
             self.ask_import(source, ui.ctx());
+        }
+        let damaged = self.damaged_count();
+        if damaged > 0 && row(ui, icon::REPAIR, tr("Повреждённые"), &damaged.to_string(), 0.0, self.place == Place::Damaged && !self.searching()).clicked() {
+            chosen = Some(Place::Damaged);
         }
         let albums = self.album_list();
         if !albums.is_empty() {
@@ -195,6 +195,12 @@ impl App {
             let left = self.folders.iter().flat_map(|f| &f.photos).filter(|p| p.date.is_none()).count();
             return Some(tf!("Читаю сведения о фото, осталось: {}", left));
         }
+        if self.words.copying() {
+            return Some(tr("Читаю текст…").into());
+        }
+        if self.words.left > 0 {
+            return Some(tf!("Читаю текст на снимках, осталось: {}", self.words.left));
+        }
         None
     }
 
@@ -202,7 +208,9 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_height(look::ROW);
             ui.add_space(8.0);
-            ui.add(Spinner::new().size(14.0).color(look::secondary()));
+            if !text.starts_with(tr("Читаю текст на снимках, осталось: {}").trim_end_matches("{}")) {
+                ui.add(Spinner::new().size(14.0).color(look::secondary()));
+            }
             let repair = self.repair.as_ref().filter(|j| j.whole).map(|j| &j.stop);
             let stop = self.job.as_ref().map(|j| &j.stop).or(repair);
             if let Some(stop) = stop.filter(|_| self.transfer.is_none() && self.packing.is_none()) {
@@ -222,6 +230,7 @@ impl App {
             Place::Starred => tr("Со звёздочкой").into(),
             Place::Twins => tr("Дубликаты").into(),
             Place::Damaged => tr("Повреждённые").into(),
+            Place::Day => tr("В этот день").into(),
             Place::Album(_) => self.current_album().map_or(String::new(), |t| self.album_name(&t)),
             Place::Folder(f) => self.folders.get(f).map_or(String::new(), |f| file_name(&f.path)),
         };
@@ -416,7 +425,7 @@ impl App {
 
     pub fn menu(&mut self, ui: &mut Ui, group: &[At], full: bool) {
         let height = ui.ctx().content_rect().height() - 32.0;
-        ScrollArea::vertical().max_height(height).show(ui, |ui| self.menu_items(ui, group, full));
+        ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| self.menu_items(ui, group, full));
     }
 
     fn menu_items(&mut self, ui: &mut Ui, group: &[At], full: bool) {
@@ -484,6 +493,9 @@ impl App {
         if group.len() == 2 && item(ui, icon::COMPARE, tr("Сравнить"), "C") {
             self.start_compare(group);
         }
+        if single && !self.words.copying() && item(ui, icon::TEXT, tr("Скопировать текст со снимка"), "") {
+            self.copy_words(first, &ctx);
+        }
         if single && item(ui, icon::CUT, tr("Убрать фон"), "") {
             self.start_cutout(first, &ctx);
         }
@@ -548,7 +560,7 @@ impl App {
 
     pub fn toast(&mut self, ctx: &Context, area: Rect, raised: bool) {
         let now = ctx.input(|i| i.time);
-        let busy = self.progress().filter(|_| self.viewing && (self.transfer.is_some() || self.repair.is_some() || self.packing.is_some() || self.job.is_some()));
+        let busy = self.progress().filter(|_| self.viewing && (self.transfer.is_some() || self.repair.is_some() || self.packing.is_some() || self.job.is_some() || self.words.copying()));
         let text = self.error.clone().or_else(|| self.info.clone());
         if text != self.said.0 {
             self.said = (text.clone(), now);

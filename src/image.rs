@@ -12,7 +12,7 @@ use windows::{
                 StructuredStorage::{InitPropVariantFromStringVector, PROPBAG2, PROPVARIANT},
                 *,
             },
-            Variant::{VT_LPSTR, VT_VECTOR},
+            Variant::{VT_LPSTR, VT_UI8, VT_VECTOR},
             Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
         },
         UI::{ColorSystem::GetICMProfileW, Shell::*},
@@ -395,6 +395,32 @@ pub fn details(path: &Path) -> Vec<(&'static str, String)> {
     out
 }
 
+pub fn place(path: &Path) -> Option<[f64; 2]> {
+    if crate::files::in_cloud(path) {
+        return None;
+    }
+    unsafe {
+        let file = Decoder::new().ok()?.wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let reader = file.GetFrame(0).ok()?.GetMetadataQueryReader().ok()?;
+        let degrees = |tag: u32, back: &str| ["/app1/ifd/gps", "/ifd/gps"].iter().find_map(|root| {
+            let (name, side) = (HSTRING::from(format!("{root}/{{ushort={tag}}}")), HSTRING::from(format!("{root}/{{ushort={}}}", tag - 1)));
+            let mut value = PROPVARIANT::default();
+            reader.GetMetadataByName(PCWSTR(name.as_ptr()), &mut value).ok()?;
+            let inner = &value.Anonymous.Anonymous;
+            let list = &inner.Anonymous.cauh;
+            if inner.vt.0 != VT_UI8.0 | VT_VECTOR.0 || list.pElems.is_null() {
+                return None;
+            }
+            let parts = std::slice::from_raw_parts(list.pElems.cast::<[u32; 2]>(), list.cElems as usize);
+            let part = |i: usize| parts.get(i).filter(|p| p[1] > 0).map(|p| p[0] as f64 / p[1] as f64);
+            let all = part(0)? + part(1).unwrap_or(0.0) / 60.0 + part(2).unwrap_or(0.0) / 3600.0;
+            Some(if plain(&reader, PCWSTR(side.as_ptr())).first().is_some_and(|s| s.eq_ignore_ascii_case(back)) { -all } else { all })
+        });
+        let place = [degrees(2, "S")?, degrees(4, "W")?];
+        (place[0].abs() <= 90.0 && place[1].abs() <= 180.0 && place != [0.0, 0.0]).then_some(place)
+    }
+}
+
 pub fn caption(path: &Path) -> Option<String> {
     if std::fs::metadata(path).as_ref().is_ok_and(crate::files::cloud_only) {
         return None;
@@ -701,6 +727,22 @@ mod tests {
                 assert_eq!((has(w!("/app1/ifd/exif/{ushort=36867}")), has(w!("/app1/ifd/gps/{ushort=2}")), has(w!("/app1/ifd/gps"))), (true, place, place));
             }
         }
+    }
+
+    #[test]
+    fn place_of_photo() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let round = |path: &Path| place(path).map(|p| p.map(|v| (v * 1000.0).round()));
+        assert_eq!((round(&data.join("place.jpg")), round(&data.join("plain.jpg"))), (Some([50450.0, 30517.0]), None));
+        let mut bytes = std::fs::read(data.join("place.jpg")).unwrap();
+        for (from, to) in [(b"N\0\0\0", b'S'), (b"E\0\0\0", b'W')] {
+            let at = bytes.windows(4).position(|w| w == from).unwrap();
+            bytes[at] = to;
+        }
+        let file = std::env::temp_dir().join(format!("viewer-south-{}.jpg", std::process::id()));
+        std::fs::write(&file, bytes).unwrap();
+        assert_eq!(round(&file), Some([-50450.0, -30517.0]));
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

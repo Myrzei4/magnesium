@@ -464,6 +464,24 @@ const WORDS: &[[&str; LANGS.len()]] = &[
     ["Проверка архива", "Archive check", "Перевірка архіву", "Праверка архіва", "Sprawdzanie archiwum"],
     ["Ищет повреждённые снимки во всех папках. Файлы не меняются", "Looks for damaged photos in all folders. Files are not changed", "Шукає пошкоджені знімки в усіх папках. Файли не змінюються", "Шукае пашкоджаныя здымкі ва ўсіх папках. Файлы не мяняюцца", "Szuka uszkodzonych zdjęć we wszystkich folderach. Pliki się nie zmieniają"],
     ["Проверить", "Check", "Перевірити", "Праверыць", "Sprawdź"],
+    ["Текста на снимке не видно", "No text found in the photo", "Тексту на знімку не видно", "Тэксту на здымку не відаць", "Na zdjęciu nie widać tekstu"],
+    ["Текст скопирован: {}", "Text copied: {}", "Текст скопійовано: {}", "Тэкст скапіраваны: {}", "Skopiowano tekst: {}"],
+    ["Текст не прочитан: {}", "Text could not be read: {}", "Текст не прочитано: {}", "Тэкст не прачытаны: {}", "Nie udało się odczytać tekstu: {}"],
+    ["В этот день", "On this day", "Цього дня", "У гэты дзень", "Tego dnia"],
+    ["Скрыть до завтра", "Hide until tomorrow", "Сховати до завтра", "Схаваць да заўтра", "Ukryj do jutra"],
+    ["Посмотреть", "View", "Переглянути", "Паглядзець", "Zobacz"],
+    ["{} фото, {}", "{} photos, {}", "{} фото, {}", "{} фота, {}", "{} zdjęć, {}"],
+    ["Место съёмки", "Location", "Місце зйомки", "Месца здымкі", "Miejsce wykonania"],
+    ["Открыть карту в браузере", "Open the map in the browser", "Відкрити карту в браузері", "Адкрыць карту ў браўзеры", "Otwórz mapę w przeglądarce"],
+    ["Карта не загрузилась", "The map did not load", "Карта не завантажилася", "Карта не загрузілася", "Mapa się nie wczytała"],
+    ["Снимков за этот день больше нет.", "There are no more photos for this day.", "Знімків за цей день більше немає.", "Здымкаў за гэты дзень больш няма.", "Nie ma już zdjęć z tego dnia."],
+    ["Поиск по тексту на снимках", "Search text in photos", "Пошук за текстом на знімках", "Пошук па тэксце на здымках", "Wyszukiwanie tekstu na zdjęciach"],
+    ["Чеки, документы, вывески. Viewer понемногу прочитает все фото средствами Windows, без интернета", "Receipts, documents, signs. Viewer gradually reads all photos using Windows, without the internet", "Чеки, документи, вивіски. Viewer поступово прочитає всі фото засобами Windows, без інтернету", "Чэкі, дакументы, шыльды. Viewer паступова прачытае ўсе фота сродкамі Windows, без інтэрнэту", "Paragony, dokumenty, szyldy. Viewer stopniowo odczyta wszystkie zdjęcia za pomocą Windows, bez internetu"],
+    ["Карта в сведениях", "Map in details", "Карта у відомостях", "Карта ў звестках", "Mapa w informacjach"],
+    ["Показывает место съёмки. Карта грузится с openstreetmap.org, сайт узнаёт примерное место снимка", "Shows where the photo was taken. The map loads from openstreetmap.org, which learns the approximate location", "Показує місце зйомки. Карта завантажується з openstreetmap.org, сайт дізнається приблизне місце знімка", "Паказвае месца здымкі. Карта грузіцца з openstreetmap.org, сайт даведваецца прыкладнае месца здымка", "Pokazuje miejsce wykonania. Mapa wczytuje się z openstreetmap.org, strona poznaje przybliżone miejsce zdjęcia"],
+    ["Скопировать текст со снимка", "Copy text from the photo", "Скопіювати текст зі знімка", "Скапіраваць тэкст са здымка", "Kopiuj tekst ze zdjęcia"],
+    ["Читаю текст…", "Reading text…", "Читаю текст…", "Чытаю тэкст…", "Odczytywanie tekstu…"],
+    ["Читаю текст на снимках, осталось: {}", "Reading text in photos, left: {}", "Читаю текст на знімках, залишилося: {}", "Чытаю тэкст на здымках, засталося: {}", "Odczytywanie tekstu na zdjęciach, pozostało: {}"],
     ["Рамка обрезки", "Crop frame", "Рамка обрізання", "Рамка абрэзкі", "Ramka kadrowania"],
     ["Получилось не для всех фото: {} из {}. Остальные с тех пор изменились", "Done for some photos only: {} of {}. The rest have changed since", "Вийшло не для всіх фото: {} із {}. Решта відтоді змінилася", "Атрымалася не для ўсіх фота: {} з {}. Астатнія з таго часу змяніліся", "Udało się nie dla wszystkich zdjęć: {} z {}. Pozostałe od tego czasu się zmieniły"],
     ["Повторять нечего", "Nothing to redo", "Повторювати нічого", "Паўтараць няма чаго", "Nie ma czego ponawiać"],
@@ -563,7 +581,7 @@ mod tests {
         for (file, code) in [
             ("main", include_str!("main.rs")), ("sketch", include_str!("sketch.rs")), ("image", include_str!("image.rs")), ("files", include_str!("files.rs")),
             ("repair", include_str!("repair.rs")), ("library", include_str!("library.rs")), ("edit", include_str!("edit.rs")), ("group", include_str!("group.rs")), ("twins", include_str!("twins.rs")), ("watch", include_str!("watch.rs")), ("shell", include_str!("shell.rs")), ("setup", include_str!("setup.rs")), ("ora", include_str!("ora.rs")), ("look", include_str!("look.rs")),
-            ("timeline", include_str!("timeline.rs")), ("rename", include_str!("rename.rs")), ("cutout", include_str!("cutout.rs")), ("tags", include_str!("tags.rs")), ("import", include_str!("import.rs")), ("safety", include_str!("safety.rs")), ("device", include_str!("device.rs")), ("dates", include_str!("dates.rs")), ("albums", include_str!("albums.rs")), ("share", include_str!("share.rs")), ("compare", include_str!("compare.rs")), ("progressive", include_str!("repair/progressive.rs")),
+            ("timeline", include_str!("timeline.rs")), ("rename", include_str!("rename.rs")), ("cutout", include_str!("cutout.rs")), ("tags", include_str!("tags.rs")), ("words", include_str!("words.rs")), ("map", include_str!("map.rs")), ("import", include_str!("import.rs")), ("safety", include_str!("safety.rs")), ("device", include_str!("device.rs")), ("dates", include_str!("dates.rs")), ("albums", include_str!("albums.rs")), ("share", include_str!("share.rs")), ("compare", include_str!("compare.rs")), ("progressive", include_str!("repair/progressive.rs")),
         ] {
             let code = code.split("#[cfg(test)]\nmod").next().unwrap().split("#[cfg(test)]\npub mod").next().unwrap();
             for line in code.lines().filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with("[\"")) {

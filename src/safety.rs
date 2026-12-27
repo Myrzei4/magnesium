@@ -440,7 +440,7 @@ impl App {
     }
 }
 
-fn today() -> String {
+pub fn today() -> String {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos() / 100;
     image::local_time(now as u64 + 116_444_736_000_000_000).unwrap_or_default()
 }
