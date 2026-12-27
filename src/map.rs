@@ -42,7 +42,7 @@ impl Drop for Handle {
     }
 }
 
-fn fetch(host: &str, path: &str, most: usize) -> Result<Vec<u8>> {
+pub fn fetch(host: &str, path: &str, most: usize) -> Result<Vec<u8>> {
     unsafe {
         let session = Handle::new(WinHttpOpen(&HSTRING::from(concat!("Magnesium/", env!("CARGO_PKG_VERSION"))), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
         WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 20_000)?;
@@ -190,6 +190,14 @@ mod tests {
         assert!(!lost(&mut app));
         app.map.pipe.0.send(((9148, 5394), None)).unwrap();
         assert!(lost(&mut app));
+    }
+
+    #[test]
+    #[ignore]
+    fn follows_github_to_the_file() {
+        let list = fetch("github.com", "/cli/cli/releases/download/v2.0.0/gh_2.0.0_checksums.txt", 1 << 20).unwrap();
+        assert!(String::from_utf8(list).unwrap().contains("gh_2.0.0_windows_amd64.zip"));
+        assert!(fetch("github.com", "/cli/cli/releases/download/v2.0.0/none.txt", 1 << 20).is_err());
     }
 
     #[test]

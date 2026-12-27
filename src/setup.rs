@@ -4,13 +4,14 @@ use crate::{
     library,
 };
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
 };
 use windows::{
-    core::{Interface, HSTRING},
+    core::{Interface, HSTRING, PCWSTR},
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR},
         System::{Com::*, Registry::*},
@@ -55,7 +56,7 @@ impl Places {
     }
 
     fn old_exe(&self) -> PathBuf {
-        self.dir.join(format!("{}-old.exe", self.name.to_lowercase()))
+        beside(&self.exe(), "old")
     }
 
     fn links(&self) -> [PathBuf; 2] {
@@ -122,21 +123,57 @@ fn shortcut(at: &Path, exe: &Path) -> windows::core::Result<()> {
     }
 }
 
-fn install(places: &Places, former: &Places, from: &Path) -> io::Result<()> {
-    let exe = places.exe();
-    let first = !exe.exists();
-    fs::create_dir_all(&places.dir)?;
-    // Запущенный файл Windows не даёт перезаписать, но даёт переименовать.
-    let old = places.old_exe();
-    if !first {
-        fs::rename(&exe, &old)?;
+fn beside(exe: &Path, end: &str) -> PathBuf {
+    exe.with_file_name(format!("{}-{end}.exe", exe.file_stem().unwrap_or_default().to_string_lossy()))
+}
+
+pub fn swap(exe: &Path, data: &[u8]) -> io::Result<()> {
+    let (new, old) = (beside(exe, "new"), beside(exe, "old"));
+    let written = fs::File::create(&new).and_then(|mut f| f.write_all(data).and_then(|_| f.sync_all()));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&new);
+        return Err(e);
     }
-    if let Err(e) = fs::copy(from, &exe) {
-        let _ = fs::remove_file(&exe);
-        let _ = fs::rename(&old, &exe);
+    // Запущенный файл Windows не даёт перезаписать, но даёт переименовать.
+    let moved = if exe.exists() { fs::rename(exe, &old) } else { Ok(()) };
+    if let Err(e) = moved.and_then(|_| fs::rename(&new, exe)) {
+        if !exe.exists() {
+            let _ = fs::rename(&old, exe);
+        }
+        let _ = fs::remove_file(&new);
         return Err(e);
     }
     let _ = fs::remove_file(&old);
+    Ok(())
+}
+
+pub fn settle() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let old = beside(&exe, "old");
+    if old.exists() {
+        std::thread::spawn(move || (0..20).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            fs::remove_file(&old).is_ok()
+        }));
+    }
+    if let Some(places) = Places::real(NAME).filter(|p| p.exe() == exe) {
+        if read(&places.keys()[2], "DisplayVersion").as_deref() != Some(env!("CARGO_PKG_VERSION")) && places.values().iter().try_for_each(write).is_ok() {
+            announce();
+        }
+    }
+}
+
+fn read(key: &str, name: &str) -> Option<String> {
+    let (mut text, mut size) = ([0u16; 512], 1024);
+    let code = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name), RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size)) };
+    code.is_ok().then(|| unsafe { PCWSTR(text.as_ptr()).to_string().ok() })?
+}
+
+fn install(places: &Places, former: &Places, from: &Path) -> io::Result<()> {
+    let exe = places.exe();
+    let (first, data) = (!exe.exists(), fs::read(from)?);
+    fs::create_dir_all(&places.dir)?;
+    swap(&exe, &data)?;
     let [menu, desktop] = places.links();
     shortcut(&menu, &exe)?;
     if first && (!former.exe().exists() || former.links()[1].exists()) {
@@ -228,13 +265,6 @@ pub fn uninstall() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::core::PCWSTR;
-
-    fn read(key: &str, name: &str) -> Option<String> {
-        let (mut text, mut size) = ([0u16; 512], 1024);
-        let code = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name), RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size)) };
-        code.is_ok().then(|| unsafe { PCWSTR(text.as_ptr()).to_string().unwrap() })
-    }
 
     #[test]
     fn installs_updates_and_leaves_nothing() {
@@ -274,6 +304,22 @@ mod tests {
         assert_eq!((links(), read(&other.0, kind), read(&other.0, &other.1).as_deref()), ([false, false], None, Some("x")));
         assert!(places.keys().iter().all(|k| read(k, "").is_none() && read(k, "DisplayName").is_none()));
         gone(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(root)) }).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_swap_keeps_the_program() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("viewer-swap-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("magnesium.exe");
+        fs::write(&exe, "1").unwrap();
+        let busy = fs::OpenOptions::new().read(true).share_mode(0).open(&exe).unwrap();
+        assert!(swap(&exe, b"2").is_err());
+        drop(busy);
+        assert_eq!((fs::read_to_string(&exe).unwrap().as_str(), fs::read_dir(&dir).unwrap().count()), ("1", 1));
+        swap(&exe, b"2").unwrap();
+        assert_eq!((fs::read_to_string(&exe).unwrap().as_str(), fs::read_dir(&dir).unwrap().count()), ("2", 1));
         fs::remove_dir_all(&dir).unwrap();
     }
 

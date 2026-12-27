@@ -27,6 +27,7 @@ mod safety;
 mod tags;
 mod timeline;
 mod twins;
+mod update;
 mod watch;
 
 use crate::lang::{tr, tf};
@@ -310,6 +311,7 @@ struct App {
     map: map::Map,
     day: String,
     day_hidden: String,
+    update: update::Update,
     caption: Option<Draft>,
     tag: String,
     selected: usize,
@@ -396,7 +398,7 @@ impl App {
         app.theme = load("theme").and_then(|t| t.parse().ok()).filter(|t| *t < THEMES.len()).unwrap_or(0);
         app.side = load("side").and_then(|t| t.parse().ok()).unwrap_or(1600).clamp(256, 8192);
         app.pen.advanced = load("advanced").is_some_and(|t| t == "true");
-        lang::set(load("lang").and_then(|t| lang::LANGS.iter().position(|l| l.0 == t)).unwrap_or(0));
+        lang::set(load("lang").and_then(|t| lang::LANGS.iter().position(|l| l.0 == t)).unwrap_or_else(lang::system));
         app.details_open = load("details").is_some_and(|t| t == "true");
         app.store = eframe::storage_dir("Magnesium").map(|d| d.join("photos.tsv"));
         let _ = app.store.as_ref().map(|s| std::fs::remove_file(s.with_file_name("dates.tsv")));
@@ -406,6 +408,8 @@ impl App {
         library::NO_VIDEO.store(load("video").is_some_and(|t| t == "false"), Relaxed);
         app.map.on = load("map").is_some_and(|t| t == "true");
         app.day_hidden = load("day_hidden").unwrap_or_default();
+        app.update.on = load("updates").and_then(|t| t.parse().ok());
+        app.update.day = load("update_day").unwrap_or_default();
         app.known = app.store.as_deref().map(timeline::load).unwrap_or_default();
         app
     }
@@ -469,6 +473,7 @@ impl App {
             map: Default::default(),
             day: String::new(),
             day_hidden: String::new(),
+            update: update::Update { on: Some(false), ..Default::default() },
             caption: None,
             tag: String::new(),
             selected: 0,
@@ -1195,7 +1200,23 @@ impl App {
                     }
                 });
                 line(ui);
-                setting(ui, concat!("Magnesium ", env!("CARGO_PKG_VERSION")), &tf!("Автор: {}", env!("CARGO_PKG_AUTHORS")), &mut |_| {});
+                let mut on = self.update.on == Some(true);
+                setting(ui, tr("Проверять обновления"), tr("Раз в день спрашивает на github.com, нет ли новой версии. Фото не отправляются"), &mut |ui| {
+                    look::switch(ui, &mut on, tr("Проверять обновления"));
+                });
+                if on != (self.update.on == Some(true)) {
+                    self.update.on = Some(on);
+                }
+                line(ui);
+                let author = tf!("Автор: {}", env!("CARGO_PKG_AUTHORS"));
+                let about = self.update_about().map_or(author.clone(), |news| format!("{author}\n{news}"));
+                setting(ui, concat!("Magnesium ", env!("CARGO_PKG_VERSION")), &about, &mut |ui| {
+                    let found = matches!(self.update.state, update::State::Found(_));
+                    let free = !matches!(self.update.state, update::State::Asking(_) | update::State::Loading(..) | update::State::Done(..));
+                    if ui.add_enabled(free, Button::new(if found { tr("Обновить") } else { tr("Проверить") }).min_size(vec2(0.0, look::ROW))).clicked() {
+                        if found { self.load_update(ui.ctx()) } else { self.check_update(ui.ctx()) }
+                    }
+                });
             });
             close.inner
         });
@@ -2096,6 +2117,7 @@ impl App {
             _ => {}
         }
         self.refresh_timeline(ctx);
+        self.receive_update(ctx);
         self.run_twins(ctx);
         if self.run_show(ctx) || self.run_compare(ctx) || self.run_sketch(ctx) || self.run_edit(ctx) || self.run_cutout(ctx) || self.run_scans(ctx) {
             return;
@@ -2105,6 +2127,7 @@ impl App {
             SidePanel::left("places").default_width(232.0).min_width(200.0).frame(egui::Frame::NONE.fill(look::sidebar()).inner_margin(12)).show(ctx, |ui| self.sidebar(ui));
             let bar = egui::Frame::NONE.fill(look::page()).inner_margin(Margin { left: 16, right: 12, top: 12, bottom: 8 });
             TopBottomPanel::top("top").frame(bar).exact_height(52.0).show_separator_line(false).show(ctx, |ui| self.top_bar(ui));
+            self.update_line(ctx);
             self.day_line(ctx);
         }
         let list = self.list();
@@ -2235,6 +2258,8 @@ impl eframe::App for App {
         storage.set_string("video", (!library::NO_VIDEO.load(Relaxed)).to_string());
         storage.set_string("map", self.map.on.to_string());
         storage.set_string("day_hidden", self.day_hidden.clone());
+        storage.set_string("updates", self.update.on.map_or(String::new(), |on| on.to_string()));
+        storage.set_string("update_day", self.update.day.clone());
         storage.set_string("backup", self.backup.as_ref().map_or(String::new(), |p| p.to_string_lossy().into_owned()));
         storage.set_string("backup_done", self.backup_done.as_ref().map_or(String::new(), |(root, date)| format!("{date}\t{}", root.display())));
         self.save_dates();
@@ -2256,17 +2281,22 @@ fn sane_window(mut window: ViewportBuilder) -> ViewportBuilder {
 fn main() -> eframe::Result {
     if std::env::args().nth(1).is_some_and(|a| a == "--uninstall") {
         let saved = eframe::storage_dir("Magnesium").and_then(|d| std::fs::read_to_string(d.join("app.ron")).ok()).unwrap_or_default();
-        lang::set(lang::LANGS.iter().position(|l| saved.contains(&format!("\"lang\": \"{}\"", l.0))).unwrap_or(0));
+        lang::set(lang::LANGS.iter().position(|l| saved.contains(&format!("\"lang\": \"{}\"", l.0))).unwrap_or_else(lang::system));
         setup::uninstall();
         return Ok(());
     }
     setup::bring_settings();
+    setup::settle();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default().with_inner_size(USUAL).with_min_inner_size(LEAST).with_transparent(true).with_icon(look::window_icon()),
         window_builder: Some(Box::new(sane_window)),
         ..Default::default()
     };
-    eframe::run_native("Magnesium", options, Box::new(|cc| Ok(Box::new(App::from_args(cc)))))
+    eframe::run_native("Magnesium", options, Box::new(|cc| Ok(Box::new(App::from_args(cc)))))?;
+    if let Some(exe) = update::RESTART.lock().unwrap().take() {
+        let _ = std::process::Command::new(exe).spawn();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

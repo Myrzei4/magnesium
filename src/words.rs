@@ -256,26 +256,10 @@ impl App {
 
     pub fn day_line(&mut self, ctx: &Context) {
         use crate::look::{self, icon};
-        use eframe::egui::{Frame, Margin, RichText, TopBottomPanel};
         if !self.on_timeline() || self.day.is_empty() || self.day_hidden == crate::safety::today()[..10] {
             return;
         }
-        let (mut open, mut close) = (false, false);
-        let frame = Frame::NONE.fill(look::page()).inner_margin(Margin { left: 16, right: 12, top: 0, bottom: 8 });
-        TopBottomPanel::top("this day").frame(frame).show_separator_line(false).show(ctx, |ui| {
-            Frame::NONE.fill(look::card()).corner_radius(10.0).inner_margin(Margin { left: 12, right: 6, top: 4, bottom: 4 }).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(icon::TIMELINE).font(look::icons(16.0)).color(look::secondary()));
-                    ui.label(tr("В этот день"));
-                    ui.label(RichText::new(&self.day).color(look::secondary()));
-                    ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Center), |ui| {
-                        close = look::icon_button(ui, icon::CLOSE, tr("Скрыть до завтра"), "").clicked();
-                        open = ui.button(tr("Посмотреть")).clicked();
-                    });
-                });
-            });
-        });
+        let (open, close) = look::strip(ctx, "this day", icon::TIMELINE, tr("В этот день"), &self.day, tr("Посмотреть"), tr("Скрыть до завтра"));
         if open {
             self.show_place(Place::Day);
         }

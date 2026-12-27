@@ -14,3 +14,18 @@ foreach ($word in $env:USERNAME, $PSScriptRoot, 'vcruntime140') {
     }
 }
 $exe
+
+$private = "$PSScriptRoot\..\magnesium-signing-key\private.key"
+if (-not (Test-Path $private)) { throw "No signing key: $private" }
+$version = [regex]::Match([IO.File]::ReadAllText("$PSScriptRoot\Cargo.toml"), '(?m)^version = "(.+?)"').Groups[1].Value
+$public = [regex]::Match([IO.File]::ReadAllText("$PSScriptRoot\src\update.rs"), 'const KEY: &str = "(\w+)"').Groups[1].Value
+$key = [Security.Cryptography.CngKey]::Import([Convert]::FromBase64String([IO.File]::ReadAllText($private)), [Security.Cryptography.CngKeyBlobFormat]::EccPrivateBlob)
+$blob = $key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+if ([BitConverter]::ToString($blob[8..71]).Replace('-', '') -ne $public) { throw 'The signing key does not match the one in update.rs' }
+$hash = (Get-FileHash $exe).Hash.ToLower()
+$sign = (New-Object Security.Cryptography.ECDsaCng $key).SignData([Text.Encoding]::ASCII.GetBytes("Magnesium $version $hash"))
+$out = "$PSScriptRoot\..\Magnesium-release\v$version"
+New-Item -ItemType Directory -Force $out | Out-Null
+Copy-Item $exe $out
+[IO.File]::WriteAllText("$out\latest.txt", "$version`n$hash`n$([BitConverter]::ToString($sign).Replace('-', '').ToLower())`n")
+(Resolve-Path $out).Path

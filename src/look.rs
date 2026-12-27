@@ -90,6 +90,7 @@ pub mod icon {
     pub const MOVE_TO: &str = "\u{E8DE}";
     pub const MORE: &str = "\u{E712}";
     pub const VIEW: &str = "\u{E9E9}";
+    pub const UPDATE: &str = "\u{E895}";
     pub const OPEN: &str = "\u{E838}";
     pub const OPEN_PHOTO: &str = "\u{E91B}";
     pub const PLAY: &str = "\u{E768}";
@@ -190,6 +191,27 @@ fn style(s: &mut Style) {
         state.expansion = 0.0;
     }
     w.inactive.bg_fill = hover();
+}
+
+pub fn strip(ctx: &Context, id: &'static str, icon: &str, title: &str, about: &str, action: &str, hide: &str) -> (bool, bool) {
+    let (mut open, mut close) = (false, false);
+    let frame = Frame::NONE.fill(page()).inner_margin(Margin { left: 16, right: 12, top: 0, bottom: 8 });
+    TopBottomPanel::top(id).frame(frame).show_separator_line(false).show(ctx, |ui| {
+        Frame::NONE.fill(card()).corner_radius(10.0).inner_margin(Margin { left: 12, right: 6, top: 4, bottom: 4 }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height(ROW);
+                ui.label(RichText::new(icon).font(icons(16.0)).color(secondary()));
+                ui.label(title);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = !hide.is_empty() && icon_button(ui, self::icon::CLOSE, hide, "").clicked();
+                    open = !action.is_empty() && ui.button(action).clicked();
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(Label::new(RichText::new(about).color(secondary())).truncate()));
+                });
+            });
+        });
+    });
+    (open, close)
 }
 
 pub fn icon_button(ui: &mut Ui, icon: &str, name: &str, hint: &str) -> Response {

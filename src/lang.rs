@@ -24,6 +24,14 @@ pub fn set(lang: usize) {
     with(|n| n.store(lang.min(LANGS.len() - 1), std::sync::atomic::Ordering::Relaxed));
 }
 
+pub fn system() -> usize {
+    closest(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
+}
+
+fn closest(id: u16) -> usize {
+    [0x19, 0x09, 0x22, 0x23, 0x15].iter().position(|&l| l == id & 0x3ff).unwrap_or(1)
+}
+
 pub fn english() -> bool {
     now() == 1
 }
@@ -505,6 +513,22 @@ const WORDS: &[[&str; LANGS.len()]] = &[
     ["Файл в облаке", "File is in the cloud", "Файл у хмарі", "Файл у воблаку", "Plik w chmurze"],
     ["Поиск по тексту выключен: распознавание текста в Windows не запустилось", "Text search is off: text recognition in Windows did not start", "Пошук за текстом вимкнено: розпізнавання тексту у Windows не запустилося", "Пошук па тэксце выключаны: распазнаванне тэксту ў Windows не запусцілася", "Wyszukiwanie tekstu wyłączone: rozpoznawanie tekstu w Windows się nie uruchomiło"],
     ["Автор: {}", "Author: {}", "Автор: {}", "Аўтар: {}", "Autor: {}"],
+    ["Проверять обновления", "Check for updates", "Перевіряти оновлення", "Правяраць абнаўленні", "Sprawdzaj aktualizacje"],
+    ["Раз в день спрашивает на github.com, нет ли новой версии. Фото не отправляются", "Asks github.com once a day whether there is a new version. Photos are not sent", "Раз на день питає на github.com, чи немає нової версії. Фото не надсилаються", "Раз на дзень пытаецца на github.com, ці няма новай версіі. Фота не адпраўляюцца", "Raz dziennie pyta github.com o nową wersję. Zdjęcia nie są wysyłane"],
+    ["Проверять обновления раз в день?", "Check for updates once a day?", "Перевіряти оновлення раз на день?", "Правяраць абнаўленні раз на дзень?", "Sprawdzać aktualizacje raz dziennie?"],
+    ["Только на github.com, фото не отправляются", "Only on github.com, photos are not sent", "Лише на github.com, фото не надсилаються", "Толькі на github.com, фота не адпраўляюцца", "Tylko na github.com, zdjęcia nie są wysyłane"],
+    ["Проверять", "Check", "Перевіряти", "Правяраць", "Sprawdzaj"],
+    ["Не проверять", "Do not check", "Не перевіряти", "Не правяраць", "Nie sprawdzaj"],
+    ["Вышла версия {}", "Version {} is available", "Вийшла версія {}", "Выйшла версія {}", "Dostępna jest wersja {}"],
+    ["Скачиваю версию {}…", "Downloading version {}…", "Завантажую версію {}…", "Спампоўваю версію {}…", "Pobieram wersję {}…"],
+    ["Версия {} готова", "Version {} is ready", "Версія {} готова", "Версія {} гатовая", "Wersja {} jest gotowa"],
+    ["Откроется сама, когда закончится текущая работа", "It will open by itself when the current work is finished", "Відкриється сама, коли закінчиться поточна робота", "Адкрыецца сама, калі скончыцца бягучая праца", "Otworzy się sama po zakończeniu bieżącej pracy"],
+    ["Проверяю обновления…", "Checking for updates…", "Перевіряю оновлення…", "Правяраю абнаўленні…", "Sprawdzam aktualizacje…"],
+    ["У вас последняя версия", "You have the latest version", "У вас остання версія", "У вас апошняя версія", "Masz najnowszą wersję"],
+    ["Не удалось проверить обновления. Попробуйте позже", "Could not check for updates. Try again later", "Не вдалося перевірити оновлення. Спробуйте пізніше", "Не атрымалася праверыць абнаўленні. Паспрабуйце пазней", "Nie udało się sprawdzić aktualizacji. Spróbuj później"],
+    ["Обновление не скачалось. Попробуйте позже", "The update was not downloaded. Try again later", "Оновлення не завантажилося. Спробуйте пізніше", "Абнаўленне не спампавалася. Паспрабуйце пазней", "Nie pobrano aktualizacji. Spróbuj później"],
+    ["Обновление не прошло проверку подписи, оно не установлено", "The update did not pass the signature check and was not installed", "Оновлення не пройшло перевірку підпису, його не встановлено", "Абнаўленне не прайшло праверку подпісу, яно не ўсталявана", "Aktualizacja nie przeszła kontroli podpisu i nie została zainstalowana"],
+    ["Не обновлено: {}", "Not updated: {}", "Не оновлено: {}", "Не абноўлена: {}", "Nie zaktualizowano: {}"],
     ["Рамка обрезки", "Crop frame", "Рамка обрізання", "Рамка абрэзкі", "Ramka kadrowania"],
     ["Получилось не для всех фото: {} из {}. Остальные с тех пор изменились", "Done for some photos only: {} of {}. The rest have changed since", "Вийшло не для всіх фото: {} із {}. Решта відтоді змінилася", "Атрымалася не для ўсіх фота: {} з {}. Астатнія з таго часу змяніліся", "Udało się nie dla wszystkich zdjęć: {} z {}. Pozostałe od tego czasu się zmieniły"],
     ["Повторять нечего", "Nothing to redo", "Повторювати нічого", "Паўтараць няма чаго", "Nie ma czego ponawiać"],
@@ -589,6 +613,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn system_language_is_understood() {
+        let ids = [0x419, 0x409, 0x422, 0x423, 0x415, 0x819, 0x809, 0x407];
+        assert_eq!(ids.map(|id| LANGS[closest(id)].0), ["ru", "en", "uk", "be", "pl", "ru", "en", "en"]);
+    }
+
+    #[test]
     fn everything_is_translated() {
         let cyrillic = |s: &str| s.chars().any(|c| ('а'..='я').contains(&c) || ('А'..='Я').contains(&c));
         let table: HashMap<_, _> = WORDS.iter().map(|row| (row[0], row)).collect();
@@ -604,7 +634,7 @@ mod tests {
         for (file, code) in [
             ("main", include_str!("main.rs")), ("sketch", include_str!("sketch.rs")), ("image", include_str!("image.rs")), ("files", include_str!("files.rs")),
             ("repair", include_str!("repair.rs")), ("library", include_str!("library.rs")), ("edit", include_str!("edit.rs")), ("group", include_str!("group.rs")), ("twins", include_str!("twins.rs")), ("watch", include_str!("watch.rs")), ("shell", include_str!("shell.rs")), ("setup", include_str!("setup.rs")), ("ora", include_str!("ora.rs")), ("look", include_str!("look.rs")),
-            ("timeline", include_str!("timeline.rs")), ("rename", include_str!("rename.rs")), ("cutout", include_str!("cutout.rs")), ("tags", include_str!("tags.rs")), ("scans", include_str!("scans.rs")), ("words", include_str!("words.rs")), ("map", include_str!("map.rs")), ("import", include_str!("import.rs")), ("safety", include_str!("safety.rs")), ("device", include_str!("device.rs")), ("dates", include_str!("dates.rs")), ("albums", include_str!("albums.rs")), ("share", include_str!("share.rs")), ("compare", include_str!("compare.rs")), ("progressive", include_str!("repair/progressive.rs")),
+            ("timeline", include_str!("timeline.rs")), ("rename", include_str!("rename.rs")), ("cutout", include_str!("cutout.rs")), ("tags", include_str!("tags.rs")), ("scans", include_str!("scans.rs")), ("words", include_str!("words.rs")), ("map", include_str!("map.rs")), ("update", include_str!("update.rs")), ("import", include_str!("import.rs")), ("safety", include_str!("safety.rs")), ("device", include_str!("device.rs")), ("dates", include_str!("dates.rs")), ("albums", include_str!("albums.rs")), ("share", include_str!("share.rs")), ("compare", include_str!("compare.rs")), ("progressive", include_str!("repair/progressive.rs")),
         ] {
             let code = code.split("#[cfg(test)]\nmod").next().unwrap().split("#[cfg(test)]\npub mod").next().unwrap();
             for line in code.lines().filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with("[\"")) {
