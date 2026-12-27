@@ -12,7 +12,7 @@ use std::{
         mpsc, Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::{
     core::{implement, Interface, Result, BSTR},
@@ -44,6 +44,7 @@ pub fn let_go() {
 enum Order {
     Toggle,
     Seek(f64),
+    Step(i32),
     Volume(f64),
     Fit(Vec2),
     Stop,
@@ -179,9 +180,59 @@ fn open(path: &Path, screen: &Screen) -> Result<Engine> {
     }
 }
 
-fn fresh(engine: &IMFMediaEngine) -> bool {
+fn fresh(engine: &IMFMediaEngine) -> Option<f64> {
     let mut time = 0;
-    unsafe { (Interface::vtable(engine).OnVideoStreamTick)(Interface::as_raw(engine), &mut time) == S_OK }
+    unsafe { (Interface::vtable(engine).OnVideoStreamTick)(Interface::as_raw(engine), &mut time) == S_OK }.then_some(time as f64 / 1e7)
+}
+
+fn arrive(engine: &IMFMediaEngine, wanted: impl Fn(f64) -> bool) -> Option<f64> {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1000) && !EJECT.load(SeqCst) {
+        let (still, clock) = unsafe { (!engine.IsSeeking().as_bool(), engine.GetCurrentTime()) };
+        if let Some(time) = fresh(engine).filter(|&t| still && wanted(t) && (t - clock).abs() < 0.002) {
+            return Some(time);
+        }
+        if unsafe { engine.IsEnded() }.as_bool() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    None
+}
+
+fn jump(engine: &IMFMediaEngine, to: f64) -> Result<Option<f64>> {
+    let go = |to: f64| unsafe { engine.SetCurrentTime(to) }.map(|_| arrive(engine, |t| (t - to).abs() < 0.05));
+    // Перемотку короче 15 мс Media Foundation не выполняет, поэтому сначала отходим дальше.
+    if (unsafe { engine.GetCurrentTime() } - to).abs() < 0.03 {
+        go(if to > 0.1 { to - 0.1 } else { to + 0.1 })?;
+    }
+    go(to)
+}
+
+fn back(engine: &IMFMediaEngine, times: &mut Vec<f64>, shown: f64, by: usize) -> Result<f64> {
+    const NEAR: f64 = 0.0005;
+    let until = |times: &[f64]| times.partition_point(|&t| t <= shown + NEAR);
+    let mut window = 0.25;
+    while until(times) < 1 + by || until(times) == times.len() {
+        let from = (shown - window).max(0.0);
+        times.clear();
+        let first = jump(engine, from)?;
+        let mut last = first.unwrap_or(from);
+        times.extend(first.filter(|_| from == 0.0));
+        while times.last().is_none_or(|&t| t <= shown + NEAR) {
+            unsafe { engine.cast::<IMFMediaEngineEx>()?.FrameStep(true)? };
+            let Some(time) = arrive(engine, |t| t > last + NEAR) else { break };
+            last = time;
+            times.push(time);
+        }
+        if from == 0.0 || until(times) > by {
+            break;
+        }
+        window *= 4.0;
+    }
+    let Some(&to) = times.get(until(times).saturating_sub(1 + by)) else { return Ok(shown) };
+    jump(engine, to + NEAR)?;
+    Ok(to)
 }
 
 fn run(path: &Path, volume: f64, orders: &mpsc::Receiver<Order>, now: &Mutex<Now>, ctx: &Context) -> Result<()> {
@@ -197,17 +248,26 @@ fn run(path: &Path, volume: f64, orders: &mpsc::Receiver<Order>, now: &Mutex<Now
         engine.Play()?;
     }
     let (mut seek, mut wanted, mut redraw, mut awake) = (None, Vec2::splat(1280.0), false, false);
+    let (mut steps, mut stepped) = (0_i32, None::<Instant>);
+    let (mut shown, mut times) = (0.0, vec![]);
     loop {
         let mut order = orders.recv_timeout(Duration::from_millis(if awake { 4 } else { 15 })).ok();
         unsafe {
             while let Some(next) = order {
+                if let Order::Toggle = next {
+                    steps = 0;
+                }
                 match next {
                     Order::Toggle if engine.IsEnded().as_bool() => {
                         engine.SetCurrentTime(0.0)?;
                         engine.Play()?;
                     }
                     Order::Toggle => if engine.IsPaused().as_bool() { engine.Play()? } else { engine.Pause()? },
-                    Order::Seek(time) => seek = Some(time),
+                    Order::Seek(time) => (seek, steps) = (Some(time), 0),
+                    Order::Step(by) => {
+                        engine.Pause()?;
+                        steps += by;
+                    }
                     Order::Volume(volume) => engine.SetVolume(volume)?,
                     Order::Fit(size) => (wanted, redraw) = (size, true),
                     Order::Stop => return Ok(()),
@@ -238,7 +298,20 @@ fn run(path: &Path, volume: f64, orders: &mpsc::Receiver<Order>, now: &Mutex<Now
             let size = vec2(h.max(1) as f32 * x.max(1) as f32 / y.max(1) as f32, h.max(1) as f32);
             let playing = !engine.IsPaused().as_bool() && !engine.IsEnded().as_bool();
             let mut frame = None;
-            if fresh(engine) || redraw {
+            let new = fresh(engine);
+            shown = new.unwrap_or(shown);
+            stepped.take_if(|t| new.is_some() || t.elapsed() > Duration::from_millis(500));
+            if steps != 0 && stepped.is_none() && seek.is_none() && !engine.IsSeeking().as_bool() {
+                if steps > 0 {
+                    engine.cast::<IMFMediaEngineEx>()?.FrameStep(true)?;
+                    steps -= 1;
+                    stepped = Some(Instant::now());
+                } else {
+                    shown = back(engine, &mut times, shown, steps.unsigned_abs() as usize)?;
+                    (steps, redraw) = (0, true);
+                }
+            }
+            if new.is_some() || redraw {
                 let k = (wanted.x / size.x).min(wanted.y / size.y).min(MOST / size.max_elem()).min(1.0);
                 let part = (size * k).round().max(Vec2::splat(2.0));
                 frame = screen.take(engine, [part.x as u32, part.y as u32]).ok();
@@ -293,6 +366,11 @@ impl Player {
         let time = time.clamp(0.0, self.now.lock().unwrap().length);
         self.target = Some((time, clock));
         self.tell(Order::Seek(time));
+    }
+
+    fn step(&mut self, by: i32, clock: f64) {
+        (self.target, self.moved) = (None, clock);
+        self.tell(Order::Step(by));
     }
 }
 
@@ -352,6 +430,11 @@ impl App {
             let at = player.time() + if keys[1] { 5.0 } else { -5.0 };
             player.seek(at, time);
             player.moved = time;
+            return true;
+        }
+        let step = ctx.input(|i| if i.modifiers.is_none() { i.num_presses(Key::Period) as i32 - i.num_presses(Key::Comma) as i32 } else { 0 });
+        if step != 0 {
+            player.step(step, time);
             return true;
         }
         if mute {
@@ -425,12 +508,18 @@ impl App {
         let mut at = player.time();
         let (mut toggle, mut volume, mut mute) = (false, self.volume, self.mute);
         shell::bottom_pill(&ctx, "player", area, |ui| {
+            if look::icon_button(ui, icon::FRAME_BACK, tr("Кадр назад"), ",").clicked() {
+                player.step(-1, clock_now);
+            }
             let (glyph, name) = if playing { (icon::PAUSE, tr("Пауза")) } else { (icon::PLAY, tr("Смотреть видео")) };
             toggle = look::icon_button(ui, glyph, name, tr("пробел")).clicked();
+            if look::icon_button(ui, icon::FRAME_NEXT, tr("Кадр вперёд"), ".").clicked() {
+                player.step(1, clock_now);
+            }
             ui.add_space(6.0);
             ui.label(RichText::new(clock(at)).color(look::secondary()));
             ui.add_space(6.0);
-            ui.spacing_mut().slider_width = (area.width() - 330.0).clamp(80.0, 520.0);
+            ui.spacing_mut().slider_width = (area.width() - 400.0).clamp(80.0, 520.0);
             ui.visuals_mut().slider_trailing_fill = true;
             let line = ui.add(Slider::new(&mut at, 0.0..=length.max(0.1)).show_value(false));
             line.widget_info(|| WidgetInfo::labeled(WidgetType::Slider, true, tr("Перемотка")));
@@ -468,7 +557,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     pub fn film(path: &Path, [w, h]: [u32; 2], fps: u32, seconds: u32, turn: u32) -> Result<()> {
         unsafe {
@@ -534,6 +622,12 @@ mod tests {
                         line[..w as usize / 4].fill(128);
                     }
                 }
+                for (row, line) in data[..all].chunks_exact_mut(w as usize).enumerate() {
+                    if row >= h as usize * 7 / 8 {
+                        line.iter_mut().enumerate().for_each(|(x, p)| *p = if i >> (x * 8 / w as usize) & 1 == 1 { 235 } else { 16 });
+                    }
+                }
+                data[all + all * 7 / 16..].fill(128);
                 put(stream, &data, i as i64 * long, long)?;
                 if i % fps == 0 {
                     let tone: Vec<u8> = (0..48000).flat_map(|t| { let s = ((t as f32 * 0.0576).sin() * 6000.0) as i16; [s, s] }).flat_map(i16::to_le_bytes).collect();
@@ -598,6 +692,54 @@ mod tests {
     }
 
     #[test]
+    fn steps_by_frames() {
+        let dir = std::env::temp_dir().join(format!("viewer-steps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, fps) in [("a.mp4", 30), ("b.mp4", 25), ("c.mp4", 60)] {
+            let path = dir.join(name);
+            film(&path, [320, 240], fps, 4, 0).unwrap();
+            let player = Player::new(&path, 0.0, &Context::default());
+            let number = || {
+                let mut now = player.now.lock().unwrap();
+                let f = now.frame.take()?;
+                Some((0..8).filter(|k| f[(k * 40 + 20, 228)].g() > 128).map(|k| 1 << k).sum::<i32>())
+            };
+            let reach = |want: i32, what: &str| {
+                let (start, mut seen) = (Instant::now(), vec![]);
+                while seen.last() != Some(&want) {
+                    seen.extend(number());
+                    assert!(start.elapsed() < Duration::from_secs(5), "{name}, {what}: ждали {want}, показано {seen:?}");
+                    thread::sleep(Duration::from_millis(1));
+                }
+                thread::sleep(Duration::from_millis(60));
+                assert_eq!(number().unwrap_or(want), want, "{name}, {what}: дальше");
+            };
+            wait(&player, "идёт", |now| now.time > 0.5);
+            player.tell(Order::Toggle);
+            wait(&player, "пауза", |now| !now.playing);
+            thread::sleep(Duration::from_millis(150));
+            let mut at = number().unwrap();
+            for by in [1, 1, 1, -1, -1, -1, -1, -1, 1, 1, 10, -10, -1, -30, 1] {
+                player.tell(Order::Step(by));
+                at = (at + by).max(0);
+                reach(at, &format!("{by:+}"));
+            }
+            player.tell(Order::Seek(2.51));
+            let at = (2.51 * fps as f64) as i32;
+            reach(at, "перемотка");
+            player.tell(Order::Step(-1));
+            reach(at - 1, "после перемотки");
+            player.tell(Order::Seek(3.9));
+            player.tell(Order::Toggle);
+            wait(&player, "конец", |now| !now.playing && now.time > 3.95);
+            player.tell(Order::Step(-1));
+            reach(fps as i32 * 4 - 2, "с конца");
+            drop(player);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn shows_time() {
         assert_eq!([0.0, 9.9, 75.0, 3725.0].map(clock), ["0:00", "0:09", "1:15", "1:02:05"]);
     }
@@ -658,6 +800,8 @@ mod tests {
         press(&mut app, Key::ArrowRight, Modifiers::SHIFT);
         until(&mut app, "на 5 секунд", &|a| now(a).is_some_and(|n| (n.1 - at - 5.0).abs() < 0.2));
         assert_eq!(app.selected, 0);
+        press(&mut app, Key::Comma, Modifiers::NONE);
+        until(&mut app, "кадр назад", &|a| now(a).is_some_and(|n| !n.0 && (n.1 - at - 5.0).abs() < 0.3));
         press(&mut app, Key::Space, Modifiers::NONE);
         until(&mut app, "дальше", &|a| now(a).is_some_and(|n| n.0));
         assert!(!app.folders[0].photos[0].starred);

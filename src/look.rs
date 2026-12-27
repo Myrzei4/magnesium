@@ -95,6 +95,8 @@ pub mod icon {
     pub const OPEN_PHOTO: &str = "\u{E91B}";
     pub const PLAY: &str = "\u{E768}";
     pub const PAUSE: &str = "\u{E769}";
+    pub const FRAME_BACK: &str = "\u{E76B}";
+    pub const FRAME_NEXT: &str = "\u{E76C}";
     pub const SOUND: &str = "\u{E767}";
     pub const MUTE: &str = "\u{E74F}";
     pub const RENAME: &str = "\u{E8AC}";

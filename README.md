@@ -17,7 +17,7 @@ Named after the magnesium flash that photographers once used to light their shot
 - **Organizes** with stars, tags, captions and albums, corrects wrong capture dates, and finds identical and similar photos.
 - **Edits:** crop, horizon, light and color, red eyes, faded prints, drawing on photos, background removal, splitting scans.
 - **Protects:** backups with every file verified, a check for damaged photos, and repair for some broken JPEGs.
-- **Plays** videos right in the window, next to the photos.
+- **Plays** videos right in the window, and steps through them frame by frame.
 - **Imports** new photos from a phone or memory card into folders by date.
 
 The interface is available in English, Russian, Ukrainian, Belarusian and Polish.
