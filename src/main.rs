@@ -2,6 +2,7 @@
 mod albums;
 mod compare;
 mod cutout;
+mod dates;
 mod edit;
 mod files;
 mod graph;
@@ -250,6 +251,7 @@ struct App {
     rename: Option<rename::Rename>,
     albums: HashMap<String, String>,
     album_dialog: Option<albums::Dialog>,
+    date_dialog: Option<dates::Dialog>,
     compare: Option<[PathBuf; 2]>,
     small: Option<Vec<(PathBuf, u8)>>,
     pack: Option<Vec<(PathBuf, u8)>>,
@@ -321,7 +323,7 @@ struct App {
 
 struct Dates {
     list: (Place, bool),
-    rx: mpsc::Receiver<((usize, usize), PathBuf, Date, String)>,
+    rx: mpsc::Receiver<((usize, usize), PathBuf, library::Inside)>,
 }
 
 const ORDERS: [(Order, &str); 3] = [(Order::Name, "по имени"), (Order::OldFirst, "сначала старые"), (Order::NewFirst, "сначала новые")];
@@ -386,6 +388,7 @@ impl App {
             rename: None,
             albums: HashMap::new(),
             album_dialog: None,
+            date_dialog: None,
             compare: None,
             small: None,
             pack: None,
@@ -623,7 +626,6 @@ impl App {
         let place = self.folders.iter().enumerate().find_map(|(f, folder)| Some((f, folder.photos.iter().position(|x| x.path == path)?)));
         let Some((f, p)) = place else { return };
         let was = open && self.list().get(self.selected) == Some(&(f, p));
-        let date = self.folders[f].photos[p].date.clone();
         let turns = self.folders[f].photos[p].turns;
         let turns = if !upright && library::set_turns(&copy, turns).is_ok() { turns } else { 0 };
         if self.folders[f].photos.iter().any(|x| x.path == copy) {
@@ -631,10 +633,15 @@ impl App {
         }
         let caption = self.folders[f].photos[p].caption.clone().filter(|c| library::set_text(&copy, "caption", c).is_ok());
         let keep = if was { Some(copy.clone()) } else { self.selected_path() };
-        let (inside, own) = (&self.folders[f].photos[p].inside, &self.folders[f].photos[p].tags);
-        let (inside, own) = if is_jpeg(&copy) { (inside.clone(), own.clone()) } else { (String::new(), own.clone().or_else(|| Some(inside.clone()).filter(|t| !t.is_empty()))) };
+        let source = &self.folders[f].photos[p];
+        let (mut inside, mut own, fixed) = (source.inside.clone(), source.tags.clone(), source.fixed.clone());
+        if !is_jpeg(&copy) {
+            own = Some(source.tags().to_owned()).filter(|t| !t.is_empty());
+            inside = library::Inside { date: inside.date, ..Default::default() };
+        }
+        let fixed = fixed.filter(|t| library::set_text(&copy, "date", t).is_ok());
         let tags = own.filter(|t| library::set_text(&copy, "keywords", t).is_ok());
-        let mut new = library::Photo { path: copy, key: String::new(), starred: false, turns, date, stamp: (0, 0), albums: vec![], caption, tags, inside };
+        let mut new = library::Photo { path: copy, key: String::new(), starred: false, turns, date: None, stamp: (0, 0), albums: vec![], caption, tags, fixed, inside };
         new.index();
         self.folders[f].photos.insert(p + 1, new);
         self.restack();
@@ -720,8 +727,8 @@ impl App {
     }
 
     fn remember(&mut self) {
-        let photos = self.folders.iter().flat_map(|f| &f.photos).filter(|p| p.stamp != (0, 0));
-        self.known.extend(photos.filter_map(|p| Some((p.path.clone(), (p.stamp, p.date.clone()?, p.inside.clone())))));
+        let photos = self.folders.iter().flat_map(|f| &f.photos).filter(|p| p.stamp != (0, 0) && p.date.is_some());
+        self.known.extend(photos.map(|p| (p.path.clone(), (p.stamp, p.inside.clone()))));
     }
 
     fn save_dates(&mut self) {
@@ -786,7 +793,7 @@ impl App {
             let work = || {
                 let decoder = image::Decoder::new().ok();
                 while let Some((at, path)) = jobs.get(next.fetch_add(1, Relaxed)) {
-                    if tx.send((*at, path.clone(), image::date(decoder.as_ref(), path), image::tags(decoder.as_ref(), path))).is_err() {
+                    if tx.send((*at, path.clone(), image::inside(decoder.as_ref(), path))).is_err() {
                         break;
                     }
                     ctx.request_repaint();
@@ -803,11 +810,11 @@ impl App {
         let keep = if self.on_timeline() { None } else { self.selected_path() };
         let done = loop {
             match dates.rx.try_recv() {
-                Ok(((f, p), path, date, inside)) => {
+                Ok(((f, p), path, inside)) => {
                     let photos = &mut self.folders[f].photos;
                     let p = if photos.get(p).is_some_and(|x| x.path == path) { Some(p) } else { photos.iter().position(|x| x.path == path) };
                     if let Some(p) = p {
-                        (photos[p].date, photos[p].inside) = (Some(date), inside);
+                        photos[p].inside = inside;
                         photos[p].index();
                         (self.stale, self.unsaved) = (true, true);
                     }
@@ -1091,7 +1098,7 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::F5)) {
             return self.rescan(ctx);
         }
-        if self.asking.is_some() || self.settings || self.rename.is_some() || self.album_dialog.is_some() || self.small.is_some() {
+        if self.asking.is_some() || self.settings || self.rename.is_some() || self.album_dialog.is_some() || self.date_dialog.is_some() || self.small.is_some() {
             return;
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
@@ -1542,7 +1549,7 @@ impl App {
         let photo = &self.folders[f].photos[p];
         let mut rows: Rows = vec![];
         if let Some((when, date)) = photo.date.as_ref().and_then(|d| Some((d.when()?, d))) {
-            rows.push((if date.taken { tr("Снято") } else { tr("Файл изменён, даты съёмки нет") }, when));
+            rows.push((if photo.fixed.is_some() { tr("Снято, дата исправлена") } else if date.taken { tr("Снято") } else { tr("Файл изменён, даты съёмки нет") }, when));
         }
         if let Some((_, found, _)) = self.details.as_ref().filter(|d| d.0 == photo.path) {
             rows.extend(found.iter().cloned());
@@ -1978,7 +1985,7 @@ impl App {
                     let text = match (self.scan.is_some(), self.place) {
                         (true, _) => tr("Ищу фотографии…"),
                         _ if self.dates.is_some() && self.searching() => tr("Читаю сведения о фото…"),
-                        _ if self.searching() => tr("Ничего не найдено. Поиск идёт по именам файлов и папок, меткам и дате съёмки."),
+                        _ if self.searching() => tr("Ничего не найдено. Поиск идёт по именам, меткам, подписям, камере, размеру и дате съёмки."),
                         (_, Place::Twins) if self.twins_pending() => tr("Ищу одинаковые и похожие снимки…"),
                         (_, Place::Twins) => tr("Одинаковых и похожих снимков нет."),
                         (_, Place::Album(_)) => tr("В этом альбоме больше нет фото."),
@@ -2000,6 +2007,7 @@ impl App {
         self.settings_window(ctx);
         self.rename_window(ctx);
         self.album_window(ctx);
+        self.date_window(ctx);
         self.small_window(ctx);
         self.images.wanted.sort_by_key(|k| k.1 == Size::Thumb || !self.viewing);
         self.images.submit();
@@ -2970,6 +2978,55 @@ mod tests {
         }
         let saved = image::full(&app.selected_path().unwrap(), 0, None).unwrap();
         assert_eq!((saved[(150, 100)], saved[(20, 20)]), (Color32::from_rgb(53, 48, 58), photo[(20, 20)]));
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
+    fn fixes_dates() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("dates-fix", &["1.jpg", "2.jpg", "3.jpg"], &ctx);
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        for name in ["1.jpg", "2.jpg"] {
+            overwrite(&dir.join(name), &std::fs::read(data.join("dated.jpg")).unwrap());
+        }
+        app.rescan(&ctx);
+        let read = |app: &mut App, time| for _ in 0..500 {
+            step(app, &ctx, time, vec![]);
+            if app.scan.is_none() && app.dates.is_none() && app.folders[0].photos.iter().all(|p| p.date.is_some()) {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let texts = |app: &App| app.folders[0].photos[..2].iter().map(|p| p.date.as_ref().unwrap().text.clone()).collect::<Vec<_>>().join(", ");
+        read(&mut app, 0.5);
+        assert_eq!(texts(&app), "2019:02:03 04:05:06, 2019:02:03 04:05:06");
+        let fix = |app: &mut App, time: f64, group: &[(usize, usize)], text: &str, one: bool| {
+            app.ask_date(group);
+            step(app, &ctx, time, vec![]);
+            step(app, &ctx, time + 0.1, vec![Event::Text(text.into())]);
+            if one {
+                press(app, &ctx, time + 0.3, "Поставить всем одну дату");
+            }
+            press(app, &ctx, time + 0.5, "Исправить");
+            assert!(app.date_dialog.is_none() && app.error.is_none());
+        };
+        fix(&mut app, 1.0, &[(0, 0)], "03.02.2019 05:05:06", false);
+        fix(&mut app, 2.0, &[(0, 0), (0, 1)], "04.02.2019 05:05:06", false);
+        assert_eq!(texts(&app), "2019:02:04 05:05:06, 2019:02:04 04:05:06");
+        app.undo(false, &ctx);
+        assert_eq!(texts(&app), "2019:02:03 05:05:06, 2019:02:03 04:05:06");
+        fix(&mut app, 3.0, &[(0, 1), (0, 2)], "1985", true);
+        app.query = "1985".into();
+        assert_eq!(app.list().len(), 2);
+        app.query.clear();
+        app.rescan(&ctx);
+        read(&mut app, 4.0);
+        assert_eq!(texts(&app), "2019:02:03 05:05:06, 1985:01:01 00:00:00");
+        app.ask_date(&[(0, 0), (0, 1)]);
+        press(&mut app, &ctx, 5.0, "Вернуть дату из файла");
+        assert_eq!(texts(&app), "2019:02:03 04:05:06, 2019:02:03 04:05:06");
+        assert_eq!(std::fs::read(dir.join("1.jpg")).unwrap(), std::fs::read(data.join("dated.jpg")).unwrap());
         drop(app);
         clean_up(&dir);
     }

@@ -27,7 +27,11 @@ pub fn split(text: &str) -> Vec<String> {
 }
 
 fn own<'a>(photo: &'a Photo, key: &str) -> &'a Option<String> {
-    if key == "caption" { &photo.caption } else { &photo.tags }
+    match key {
+        "caption" => &photo.caption,
+        "date" => &photo.fixed,
+        _ => &photo.tags,
+    }
 }
 
 impl App {
@@ -44,7 +48,11 @@ impl App {
             }
             for (p, new) in new {
                 let photo = &mut folder.photos[p];
-                let place = if key == "caption" { &mut photo.caption } else { &mut photo.tags };
+                let place = match key {
+                    "caption" => &mut photo.caption,
+                    "date" => &mut photo.fixed,
+                    _ => &mut photo.tags,
+                };
                 let old = std::mem::replace(place, new.clone());
                 photo.index();
                 done.push((photo.path.clone(), old, new));
@@ -66,11 +74,18 @@ impl App {
         let (done, result) = self.put_text(&group, key, |p| old[&p.path].0.clone());
         let count = done.len();
         self.push_step(Undo::Text(key, done), !again);
+        if key == "date" {
+            self.dates_changed();
+        }
         self.say(match result {
             Err(e) => Err(tf!("Не сохранено: {}", e)),
             Ok(()) if count < files.len() => Err(tf!("Получилось не для всех фото: {} из {}. Остальные с тех пор изменились", count, files.len())),
             Ok(()) if again => Ok(tr("Сделано снова").into()),
-            Ok(()) => Ok(if key == "caption" { tr("Подпись как прежде") } else { tr("Метки как прежде") }.into()),
+            Ok(()) => Ok(match key {
+                "caption" => tr("Подпись как прежде"),
+                "date" => tr("Даты как прежде"),
+                _ => tr("Метки как прежде"),
+            }.into()),
         });
     }
 
@@ -82,7 +97,7 @@ impl App {
             let mut tags = split(photo.tags());
             tags.retain(|t| t != remove);
             let text = split(&[tags, add.to_vec()].concat().join(",")).join(",");
-            (text != photo.inside).then_some(text)
+            (text != photo.inside.tags).then_some(text)
         });
         let count = done.len();
         self.push_undo(Undo::Text("keywords", done));

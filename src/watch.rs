@@ -287,12 +287,12 @@ impl App {
                 continue;
             };
             let old = &mut photos[i];
-            changed |= (old.starred, old.turns, &old.albums, &old.caption, &old.tags) != (new.starred, new.turns, &new.albums, &new.caption, &new.tags);
-            (old.starred, old.turns, old.albums, old.caption, old.tags) = (new.starred, new.turns, new.albums, new.caption, new.tags);
+            changed |= (old.starred, old.turns, &old.albums, &old.caption, &old.tags, &old.fixed) != (new.starred, new.turns, &new.albums, &new.caption, &new.tags, &new.fixed);
+            (old.starred, old.turns, old.albums, old.caption, old.tags, old.fixed) = (new.starred, new.turns, new.albums, new.caption, new.tags, new.fixed);
             old.index();
             if old.stamp != new.stamp && new.stamp != (0, 0) {
                 if old.stamp != (0, 0) {
-                    old.date = None;
+                    (old.date, old.inside.date) = (None, None);
                     rewritten.insert(new.path);
                 }
                 old.stamp = new.stamp;

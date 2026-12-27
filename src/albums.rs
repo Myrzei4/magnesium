@@ -62,7 +62,7 @@ impl App {
         self.albums.keys().chain(self.folders.iter().flat_map(|f| &f.photos).flat_map(|p| &p.albums)).find(|t| id(t) == now).cloned()
     }
 
-    fn find_photos(&self, files: &[PathBuf]) -> Vec<At> {
+    pub fn find_photos(&self, files: &[PathBuf]) -> Vec<At> {
         let files: HashSet<_> = files.iter().collect();
         let all = self.folders.iter().enumerate().flat_map(|(f, x)| x.photos.iter().enumerate().map(move |(p, x)| ((f, p), x)));
         all.filter(|(_, x)| files.contains(&x.path)).map(|x| x.0).collect()

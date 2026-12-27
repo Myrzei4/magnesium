@@ -1,6 +1,6 @@
 use crate::lang::{tr, tf};
 use eframe::egui::{vec2, ColorImage};
-use crate::library::Date;
+use crate::library::{Date, Inside};
 use std::path::Path;
 use windows::{
     core::{w, Interface, Result, BSTR, GUID, HSTRING, PCSTR, PCWSTR, PSTR, PWSTR},
@@ -443,13 +443,32 @@ unsafe fn plain(reader: &IWICMetadataQueryReader, name: PCWSTR) -> Vec<String> {
     texts.into_iter().map(clean).filter(|t| !t.is_empty()).collect()
 }
 
-pub fn tags(decoder: Option<&Decoder>, path: &Path) -> String {
-    let Some(decoder) = decoder.filter(|_| !crate::files::in_cloud(path)) else { return String::new() };
+unsafe fn gear(reader: &IWICMetadataQueryReader) -> (Option<String>, Option<String>) {
+    let text = |name| plain(reader, name).into_iter().next();
+    let camera = match (text(w!("System.Photo.CameraManufacturer")), text(w!("System.Photo.CameraModel"))) {
+        (Some(a), Some(b)) if !b.to_lowercase().starts_with(&a.to_lowercase()) => Some(format!("{a} {b}")),
+        (a, b) => b.or(a),
+    };
+    (camera, text(w!("/app1/ifd/exif/{ushort=42036}")).or_else(|| text(w!("/ifd/exif/{ushort=42036}"))))
+}
+
+pub fn inside(decoder: Option<&Decoder>, path: &Path) -> Inside {
+    let date = Some(date(decoder, path));
+    let Some(decoder) = decoder.filter(|_| !crate::files::in_cloud(path)) else { return Inside { date, ..Default::default() } };
     let read = || unsafe {
         let decoder = decoder.wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-        Result::Ok(tags_in(&decoder.GetFrame(0)?.GetMetadataQueryReader()?))
+        let frame = decoder.GetFrame(0)?;
+        let mut found = Inside::default();
+        let [w, h] = &mut found.size;
+        frame.GetSize(w, h)?;
+        if let Ok(reader) = frame.GetMetadataQueryReader() {
+            let (camera, lens) = gear(&reader);
+            found.gear = [camera, lens].into_iter().flatten().collect::<Vec<_>>().join(" ");
+            (found.tags, found.caption) = (tags_in(&reader), caption_in(&reader).unwrap_or_default());
+        }
+        Result::Ok(found)
     };
-    read().unwrap_or_default()
+    Inside { date, ..read().unwrap_or_default() }
 }
 
 unsafe fn tags_in(reader: &IWICMetadataQueryReader) -> String {
@@ -495,18 +514,9 @@ impl Decoder {
                 let mut value = PROPVARIANT::default();
                 reader.GetMetadataByName(name, &mut value).ok().map(|_| value)
             };
-            let text = |name| {
-                let text = BSTR::try_from(&value(name)?).ok()?.to_string();
-                Some(text.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_owned()).filter(|t| !t.is_empty())
-            };
             let real = |name| f64::try_from(&value(name)?).ok().filter(|x| x.is_finite() && *x > 0.0);
-            let (maker, model) = (text(w!("System.Photo.CameraManufacturer")), text(w!("System.Photo.CameraModel")));
-            let camera = match (maker, model) {
-                (Some(a), Some(b)) if !b.to_lowercase().starts_with(&a.to_lowercase()) => Some(format!("{a} {b}")),
-                (a, b) => b.or(a),
-            };
+            let (camera, lens) = gear(&reader);
             out.extend(camera.map(|c| (tr("Камера"), c)));
-            let lens = text(w!("/app1/ifd/exif/{ushort=42036}")).or_else(|| text(w!("/ifd/exif/{ushort=42036}")));
             out.extend(lens.map(|l| (tr("Объектив"), l)));
             let light = [
                 real(w!("System.Photo.ExposureTime")).map(exposure),
@@ -741,6 +751,9 @@ mod tests {
             body
         };
         let decoder = Decoder::new().unwrap();
+        let tags = |decoder, path: &Path| inside(decoder, path).tags;
+        let shot = inside(Some(&decoder), &data.join("shot.jpg"));
+        assert_eq!((shot.gear.as_str(), shot.size, shot.date.unwrap().taken), ("Canon EOS 5D EF 50mm f/1.8", [64, 48], true));
         with(0xed, &words(&["Море".as_bytes(), "дом у реки".as_bytes(), "море".as_bytes()], true));
         assert_eq!(tags(Some(&decoder), &file), "Море,дом у реки");
         std::fs::write(&saved, encode(&photo, true, &file).unwrap()).unwrap();

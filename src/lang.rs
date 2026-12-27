@@ -82,7 +82,7 @@ const WORDS: &[[&str; LANGS.len()]] = &[
     ["Выбрать другую папку", "Choose another folder", "Вибрати іншу папку", "Выбраць іншую папку", "Wybierz inny folder"],
     ["Отменить поиск", "Clear search", "Скасувати пошук", "Скасаваць пошук", "Wyczyść wyszukiwanie"],
     ["Поиск", "Search", "Пошук", "Пошук", "Szukaj"],
-    ["Ctrl+F. По именам файлов и папок, меткам и дате съёмки:\n2019, июль 2019, 3 июля, 03.07.2019\n2018–2020, июнь–август 2019, с 3 по 15 июля", "Ctrl+F. By file and folder names, tags and date taken:\n2019, July 2019, July 3, 2019-07-03\n2018–2020, June–August 2019, from 3 to 15 July", "Ctrl+F. За назвами файлів і папок, мітками та датою зйомки:\n2019, липень 2019, 3 липня, 03.07.2019\n2018–2020, червень–серпень 2019, з 3 по 15 липня", "Ctrl+F. Па назвах файлаў і папак, метках і даце здымкі:\n2019, ліпень 2019, 3 ліпеня, 03.07.2019\n2018–2020, чэрвень–жнівень 2019, з 3 па 15 ліпеня", "Ctrl+F. Według nazw plików i folderów, tagów oraz daty wykonania:\n2019, lipiec 2019, 3 lipca, 03.07.2019\n2018–2020, czerwiec–sierpień 2019, od 3 do 15 lipca"],
+    ["Ctrl+F. По именам, меткам, подписям, камере, размеру и дате съёмки:\n2019, июль 2019, 3 июля, 03.07.2019\n2018–2020, июнь–август 2019, с 3 по 15 июля\nCanon, больше 5 МБ, 12 Мп, 4000x3000", "Ctrl+F. By name, tag, caption, camera, size and date taken:\n2019, July 2019, July 3, 2019-07-03\n2018–2020, June–August 2019, from 3 to 15 July\nCanon, over 5 MB, 12 MP, 4000x3000", "Ctrl+F. За назвами, мітками, підписами, камерою, розміром і датою зйомки:\n2019, липень 2019, 3 липня, 03.07.2019\n2018–2020, червень–серпень 2019, з 3 по 15 липня\nCanon, більше 5 МБ, 12 Мп, 4000x3000", "Ctrl+F. Па назвах, метках, подпісах, камеры, памеры і даце здымкі:\n2019, ліпень 2019, 3 ліпеня, 03.07.2019\n2018–2020, чэрвень–жнівень 2019, з 3 па 15 ліпеня\nCanon, больш 5 МБ, 12 Мп, 4000x3000", "Ctrl+F. Według nazw, tagów, podpisów, aparatu, rozmiaru i daty wykonania:\n2019, lipiec 2019, 3 lipca, 03.07.2019\n2018–2020, czerwiec–sierpień 2019, od 3 do 15 lipca\nCanon, ponad 5 MB, 12 MP, 4000x3000"],
     ["Слайд-шоу", "Slideshow", "Слайд-шоу", "Слайд-шоу", "Pokaz slajdów"],
     ["С выбранного фото, Ctrl+4", "From the selected photo, Ctrl+4", "Від вибраного фото, Ctrl+4", "Ад выбранага фота, Ctrl+4", "Od wybranego zdjęcia, Ctrl+4"],
     [" с", " s", " с", " с", " s"],
@@ -134,7 +134,7 @@ const WORDS: &[[&str; LANGS.len()]] = &[
     ["Ищу фото, папок: {}", "Looking for photos, folders: {}", "Шукаю фото, папок: {}", "Шукаю фота, папак: {}", "Szukanie zdjęć, foldery: {}"],
     ["Ищу фотографии…", "Looking for photos…", "Шукаю фотографії…", "Шукаю фатаграфіі…", "Szukanie zdjęć…"],
     ["Читаю даты съёмки…", "Reading dates taken…", "Читаю дати зйомки…", "Чытаю даты здымкі…", "Odczytywanie dat wykonania…"],
-    ["Ничего не найдено. Поиск идёт по именам файлов и папок, меткам и дате съёмки.", "Nothing found. Search covers file and folder names, tags and the date taken.", "Нічого не знайдено. Пошук іде за назвами файлів і папок, мітками та датою зйомки.", "Нічога не знойдзена. Пошук ідзе па назвах файлаў і папак, метках і даце здымкі.", "Nic nie znaleziono. Wyszukiwanie obejmuje nazwy plików i folderów, tagi oraz datę wykonania."],
+    ["Ничего не найдено. Поиск идёт по именам, меткам, подписям, камере, размеру и дате съёмки.", "Nothing found. Search covers names, tags, captions, camera, size and the date taken.", "Нічого не знайдено. Пошук іде за назвами, мітками, підписами, камерою, розміром і датою зйомки.", "Нічога не знойдзена. Пошук ідзе па назвах, метках, подпісах, камеры, памеры і даце здымкі.", "Nic nie znaleziono. Wyszukiwanie obejmuje nazwy, tagi, podpisy, aparat, rozmiar i datę wykonania."],
     ["Пока нет фото со звёздочкой. Выберите фото и нажмите пробел.", "No starred photos yet. Select a photo and press Space.", "Поки немає фото із зірочкою. Виберіть фото й натисніть пробіл.", "Пакуль няма фота з зорачкай. Выберыце фота і націсніце прабел.", "Nie ma jeszcze zdjęć z gwiazdką. Wybierz zdjęcie i naciśnij spację."],
     ["Здесь нет фотографий. Выберите другую папку.", "No photos here. Choose another folder.", "Тут немає фотографій. Виберіть іншу папку.", "Тут няма фатаграфій. Выберыце іншую папку.", "Nie ma tu zdjęć. Wybierz inny folder."],
     ["Настройки", "Settings", "Налаштування", "Налады", "Ustawienia"],
@@ -379,6 +379,27 @@ const WORDS: &[[&str; LANGS.len()]] = &[
     ["Найти все фото с этой меткой", "Find all photos with this tag", "Знайти всі фото з цією міткою", "Знайсці ўсе фота з гэтай меткай", "Znajdź wszystkie zdjęcia z tym tagiem"],
     ["Убрать метку {}", "Remove tag {}", "Прибрати мітку {}", "Прыбраць метку {}", "Usuń tag {}"],
     ["Добавить метку", "Add a tag", "Додати мітку", "Дадаць метку", "Dodaj tag"],
+    ["Исправить дату съёмки", "Fix the date taken", "Виправити дату зйомки", "Выправіць дату здымкі", "Popraw datę wykonania"],
+    ["Дата исправлена, фото: {}", "Date fixed, photos: {}", "Дату виправлено, фото: {}", "Дата выпраўлена, фота: {}", "Poprawiono datę, zdjęcia: {}"],
+    ["Даты как прежде", "Dates restored", "Дати як раніше", "Даты як раней", "Przywrócono daty"],
+    ["Верная дата", "Correct date", "Правильна дата", "Правільная дата", "Prawidłowa data"],
+    ["Верная дата для {}", "Correct date for {}", "Правильна дата для {}", "Правільная дата для {}", "Prawidłowa data dla {}"],
+    ["03.07.2019 10:00 или только год", "2019-07-03 10:00 or just the year", "03.07.2019 10:00 або лише рік", "03.07.2019 10:00 або толькі год", "03.07.2019 10:00 lub sam rok"],
+    ["Сдвинуть остальные на столько же", "Shift the others by the same amount", "Зсунути решту на стільки ж", "Зрушыць астатнія на столькі ж", "Przesuń pozostałe o tyle samo"],
+    ["Если часы камеры шли неверно", "If the camera clock was wrong", "Якщо годинник камери йшов неправильно", "Калі гадзіннік камеры ішоў няправільна", "Jeśli zegar aparatu był źle ustawiony"],
+    ["Поставить всем одну дату", "Set one date for all", "Поставити всім одну дату", "Паставіць усім адну дату", "Ustaw wszystkim jedną datę"],
+    ["Если это сканы одной съёмки", "If these are scans from one shoot", "Якщо це скани однієї зйомки", "Калі гэта сканы адной здымкі", "Jeśli to skany z jednej sesji"],
+    ["Введите дату, например 03.07.2019 10:00, 07.2019 или 2019", "Enter a date, such as 2019-07-03 10:00, 2019-07 or 2019", "Введіть дату, наприклад 03.07.2019 10:00, 07.2019 або 2019", "Увядзіце дату, напрыклад 03.07.2019 10:00, 07.2019 або 2019", "Wpisz datę, na przykład 03.07.2019 10:00, 07.2019 lub 2019"],
+    ["Было {}, станет {}", "Was {}, will be {}", "Було {}, стане {}", "Было {}, стане {}", "Było {}, będzie {}"],
+    ["Сдвиг: {}", "Shift: {}", "Зсув: {}", "Зрух: {}", "Przesunięcie: {}"],
+    ["Сами файлы не меняются, исправление видно в Viewer", "The files stay as they are, the fix is visible in Viewer", "Самі файли не змінюються, виправлення видно у Viewer", "Самі файлы не мяняюцца, выпраўленне відаць у Viewer", "Pliki się nie zmieniają, poprawka jest widoczna w Viewerze"],
+    ["Исправить", "Fix", "Виправити", "Выправіць", "Popraw"],
+    ["Вернуть дату из файла", "Use the date from the file", "Повернути дату з файлу", "Вярнуць дату з файла", "Przywróć datę z pliku"],
+    ["Снято, дата исправлена", "Taken, date corrected", "Знято, дату виправлено", "Знята, дата выпраўлена", "Wykonano, data poprawiona"],
+    ["д", "d", "д", "д", "d"],
+    ["ч", "h", "год", "г", "godz."],
+    ["мин", "min", "хв", "хв", "min"],
+    ["сек", "s", "с", "с", "s"],
     ["Рамка обрезки", "Crop frame", "Рамка обрізання", "Рамка абрэзкі", "Ramka kadrowania"],
     ["Получилось не для всех фото: {} из {}. Остальные с тех пор изменились", "Done for some photos only: {} of {}. The rest have changed since", "Вийшло не для всіх фото: {} із {}. Решта відтоді змінилася", "Атрымалася не для ўсіх фота: {} з {}. Астатнія з таго часу змяніліся", "Udało się nie dla wszystkich zdjęć: {} z {}. Pozostałe od tego czasu się zmieniły"],
     ["Повторять нечего", "Nothing to redo", "Повторювати нічого", "Паўтараць няма чаго", "Nie ma czego ponawiać"],
@@ -473,12 +494,12 @@ mod tests {
                 assert!(!foreign && !text.is_empty() && text.matches("{}").count() == row[0].matches("{}").count(), "{}: {text}", row[0]);
             }
         }
-        let inner = ["WIC недоступен", " (починено", "запись", "с", "со", "по", "з", "із", "са", "до", "па", "да"];
+        let inner = ["WIC недоступен", " (починено", "запись", "с", "со", "по", "з", "із", "са", "до", "па", "да", "х", "больше", "более", "більше", "больш", "меньше", "менее", "менше", "менш", "мп", "мб", "кб"];
         let mut used = vec![];
         for (file, code) in [
             ("main", include_str!("main.rs")), ("sketch", include_str!("sketch.rs")), ("image", include_str!("image.rs")), ("files", include_str!("files.rs")),
             ("repair", include_str!("repair.rs")), ("library", include_str!("library.rs")), ("edit", include_str!("edit.rs")), ("group", include_str!("group.rs")), ("twins", include_str!("twins.rs")), ("watch", include_str!("watch.rs")), ("shell", include_str!("shell.rs")), ("setup", include_str!("setup.rs")), ("ora", include_str!("ora.rs")), ("look", include_str!("look.rs")),
-            ("timeline", include_str!("timeline.rs")), ("rename", include_str!("rename.rs")), ("cutout", include_str!("cutout.rs")), ("tags", include_str!("tags.rs")), ("albums", include_str!("albums.rs")), ("share", include_str!("share.rs")), ("compare", include_str!("compare.rs")), ("progressive", include_str!("repair/progressive.rs")),
+            ("timeline", include_str!("timeline.rs")), ("rename", include_str!("rename.rs")), ("cutout", include_str!("cutout.rs")), ("tags", include_str!("tags.rs")), ("dates", include_str!("dates.rs")), ("albums", include_str!("albums.rs")), ("share", include_str!("share.rs")), ("compare", include_str!("compare.rs")), ("progressive", include_str!("repair/progressive.rs")),
         ] {
             let code = code.split("#[cfg(test)]\nmod").next().unwrap().split("#[cfg(test)]\npub mod").next().unwrap();
             for line in code.lines().filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with("[\"")) {

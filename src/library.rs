@@ -61,12 +61,53 @@ pub struct When {
 pub struct Term {
     pub text: String,
     pub when: Option<When>,
+    size: Option<Size>,
+}
+
+#[derive(Debug)]
+enum Size {
+    Pixels([u32; 2]),
+    Big { file: bool, from: f64, to: f64 },
 }
 
 impl Term {
     pub fn fits(&self, photo: &Photo) -> bool {
         photo.key.contains(&self.text) || self.when.as_ref().is_some_and(|w| photo.date.as_ref().is_some_and(|d| d.within(w)))
+            || self.size.as_ref().is_some_and(|s| s.fits(photo))
     }
+}
+
+impl Size {
+    fn fits(&self, photo: &Photo) -> bool {
+        let [w, h] = photo.inside.size;
+        match *self {
+            Self::Pixels([a, b]) => [w, h] == [a, b] || [w, h] == [b, a],
+            Self::Big { file, from, to } => {
+                let big = if file { photo.stamp.1 as f64 / 1048576.0 } else { w as f64 * h as f64 / 1e6 };
+                big > 0.0 && big > from && big < to
+            }
+        }
+    }
+}
+
+fn size_word(word: &str) -> Option<Size> {
+    if let Some((a, b)) = word.split_once(['x', 'х', '×', '*']) {
+        let side = |t: &str| t.parse::<u32>().ok().filter(|n| *n >= 100);
+        return Some(Size::Pixels([side(a)?, side(b)?]));
+    }
+    let more = ["больше", "более", "more", "over", "більше", "больш", "ponad", "powyżej", ">"];
+    let less = ["меньше", "менее", "less", "under", "менше", "менш", "poniżej", "<"];
+    let cut = |list: &[&str]| list.iter().find_map(|w| word.strip_prefix(w));
+    let (sign, rest) = cut(&more).map(|r| (1, r)).or_else(|| cut(&less).map(|r| (-1, r))).unwrap_or((0, word));
+    let units = [("мп", false, 1.0), ("mpx", false, 1.0), ("mp", false, 1.0), ("мб", true, 1.0), ("mb", true, 1.0), ("кб", true, 1.0 / 1024.0), ("kb", true, 1.0 / 1024.0)];
+    let (number, file, unit) = units.iter().find_map(|(name, file, unit)| Some((rest.strip_suffix(name)?, *file, *unit)))?;
+    let n = number.replace(',', ".").parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0)?;
+    let (from, to) = match sign {
+        1 => (n, f64::INFINITY),
+        -1 => (0.0, n),
+        _ => (n - 0.5, n + 0.5),
+    };
+    Some(Size::Big { file, from: from * unit, to: to * unit })
 }
 
 type Parts = [Option<u32>; 3];
@@ -183,7 +224,17 @@ fn between(mut a: Parts, mut b: Parts) -> Option<When> {
 
 pub fn terms(query: &str) -> Vec<Term> {
     let query = query.to_lowercase();
-    let words: Vec<&str> = query.split_whitespace().collect();
+    let all: Vec<&str> = query.split_whitespace().collect();
+    let (mut words, mut sizes, mut next) = (vec![], vec![], 0);
+    while next < all.len() {
+        let found = (1..=3).rev().filter_map(|n| Some((n, size_word(&all.get(next..next + n)?.concat())?))).next();
+        let count = found.as_ref().map_or(1, |f| f.0);
+        match found {
+            Some((_, size)) => sizes.push(Term { text: all[next..next + count].join(" "), when: None, size: Some(size) }),
+            None => words.push(all[next]),
+        }
+        next += count;
+    }
     let mut bits: Vec<(&str, usize)> = vec![];
     for (i, word) in words.iter().enumerate() {
         let hyphen = word.split_once('-').is_some_and(|(a, b)| {
@@ -217,10 +268,11 @@ pub fn terms(query: &str) -> Vec<Term> {
         let (first, last) = (bits[first].1, bits[last].1);
         let Some(when) = between(a, b).filter(|_| first >= done) else { continue };
         out.extend(single(&words, done..first));
-        out.push(Term { text: words[first..=last].join(" "), when: Some(when) });
+        out.push(Term { text: words[first..=last].join(" "), when: Some(when), size: None });
         done = last + 1;
     }
     out.extend(single(&words, done..words.len()));
+    out.extend(sizes);
     out
 }
 
@@ -230,7 +282,7 @@ fn single(words: &[&str], range: std::ops::Range<usize>) -> Vec<Term> {
         let near = |w: Option<&&str>| w.is_some_and(|w| month(w).is_some());
         let day = near(words.get(i + 1)) || (i > range_start && near(words.get(i - 1)));
         let parts = date_word(words[i]).filter(|p| day || p[0].is_some() || p[1].is_some());
-        Term { text: words[i].to_owned(), when: parts.map(|p| When { from: mask(p), to: mask(p), wraps: false }) }
+        Term { text: words[i].to_owned(), when: parts.map(|p| When { from: mask(p), to: mask(p), wraps: false }), size: None }
     };
     range.map(term).collect()
 }
@@ -267,24 +319,40 @@ pub struct Photo {
     pub albums: Vec<String>,
     pub caption: Option<String>,
     pub tags: Option<String>,
-    pub inside: String,
+    pub fixed: Option<String>,
+    pub inside: Inside,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Inside {
+    pub date: Option<Date>,
+    pub tags: String,
+    pub caption: String,
+    pub gear: String,
+    pub size: [u32; 2],
 }
 
 impl Photo {
     pub fn tags(&self) -> &str {
-        self.tags.as_deref().unwrap_or(&self.inside)
+        self.tags.as_deref().unwrap_or(&self.inside.tags)
     }
 
     pub fn index(&mut self) {
-        self.key = file_name(&self.path).to_lowercase();
-        if !self.tags().is_empty() {
-            self.key = format!("{}\n{}", self.key, self.tags().to_lowercase());
+        let fixed = |date: &Date| self.fixed.clone().map_or_else(|| date.clone(), |text| Date { text, taken: true });
+        self.date = self.inside.date.as_ref().map(fixed);
+        let mut key = file_name(&self.path);
+        for more in [self.tags(), self.caption.as_deref().unwrap_or(&self.inside.caption), &self.inside.gear] {
+            if !more.is_empty() {
+                key += "\n";
+                key += more;
+            }
         }
+        self.key = key.to_lowercase();
     }
 
     pub fn recall(&mut self, known: &crate::timeline::Known) {
-        if let Some((_, date, inside)) = known.get(&self.path).filter(|k| k.0 == self.stamp && k.0 != (0, 0)) {
-            (self.date, self.inside) = (Some(date.clone()), inside.clone());
+        if let Some((_, inside)) = known.get(&self.path).filter(|k| k.0 == self.stamp && k.0 != (0, 0)) {
+            self.inside = inside.clone();
             self.index();
         }
     }
@@ -349,7 +417,7 @@ pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
     let ini = if files.is_empty() { String::new() } else { own_marks(dir) };
     let marks = marks(ini.as_bytes());
     let (mut members, names) = albums(&ini);
-    let (mut captions, mut tags) = (texts(&ini, "caption"), texts(&ini, "keywords"));
+    let (mut captions, mut tags, mut dates) = (texts(&ini, "caption"), texts(&ini, "keywords"), texts(&ini, "date"));
     let photos = files
         .into_iter()
         .map(|path| {
@@ -359,7 +427,8 @@ pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
             let albums = members.remove(&key).unwrap_or_default();
             let caption = captions.remove(&key);
             let tags = tags.remove(&key).map(|t| crate::tags::split(&t).join(","));
-            let mut photo = Photo { path, key, starred, turns, date: None, stamp, albums, caption, tags, inside: String::new() };
+            let fixed = dates.remove(&key).filter(|d| crate::dates::seconds(d).is_some());
+            let mut photo = Photo { path, key, starred, turns, date: None, stamp, albums, caption, tags, fixed, inside: Inside::default() };
             photo.index();
             photo
         })
@@ -710,6 +779,21 @@ mod tests {
         fs::remove_file(dir.join(".picasa.ini")).unwrap();
         assert_eq!(read(), (true, first.1, true, first.3));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sizes_in_search() {
+        let mut photo = Photo { path: "C:\\1.jpg".into(), key: String::new(), starred: false, turns: 0, date: None, stamp: (1, 6 << 20), albums: vec![], caption: None, tags: None, fixed: None, inside: Inside::default() };
+        photo.inside = Inside { size: [4000, 3000], gear: "Canon EOS 5D\nEF 50mm f/1.8".into(), caption: "Дом у реки".into(), ..Default::default() };
+        photo.index();
+        let fits = |query: &str| terms(query).iter().all(|t| t.fits(&photo));
+        for yes in ["12 мп", "больше 10 мп", ">10мп", "< 12,5 Mp", "больше 5 МБ меньше 7 мб", "3000x4000", "4000 × 3000", "canon 50mm 12мп", "у реки", "> 900 кб", "canon больше 5мб дом"] {
+            assert!(fits(yes), "{yes}");
+        }
+        for no in ["больше 12 мп", "меньше 6 мб", "8 мп", "4000x3001", "nikon", "больше", "12 мп nikon"] {
+            assert!(!fits(no), "{no}");
+        }
+        assert_eq!(terms("10x15 больше 2019").len(), 3);
     }
 
     #[test]

@@ -60,11 +60,12 @@ impl App {
         let text = if single { files[0].file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { String::new() };
         let rx = (!single).then(|| {
             let (tx, rx) = mpsc::channel();
-            let (files, ctx) = (files.clone(), ctx.clone());
+            let ctx = ctx.clone();
+            let files: Vec<_> = group.iter().map(|&(f, p)| (self.path((f, p)), self.folders[f].photos[p].fixed.clone())).collect();
             thread::spawn(move || {
                 let decoder = image::Decoder::new().ok();
                 let day = |d: crate::Date| d.text.get(..10).filter(|_| d.taken).unwrap_or("").replace(':', "-");
-                let _ = tx.send(files.iter().map(|f| day(image::date(decoder.as_ref(), f))).collect());
+                let _ = tx.send(files.into_iter().map(|(f, fixed)| day(fixed.map_or_else(|| image::date(decoder.as_ref(), &f), |text| crate::Date { text, taken: true }))).collect());
                 ctx.request_repaint();
             });
             rx
