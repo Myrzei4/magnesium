@@ -137,7 +137,7 @@ fn add(file: &Path, fresh: &[(PathBuf, Stamp, String)]) -> std::io::Result<()> {
 }
 
 impl App {
-    fn words_file(&self) -> Option<PathBuf> {
+    pub fn words_file(&self) -> Option<PathBuf> {
         self.store.as_ref().map(|s| s.with_file_name("text.tsv"))
     }
 

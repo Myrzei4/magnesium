@@ -53,6 +53,7 @@ const SCREEN_SIDE: u32 = 4096;
 const HEAD: f32 = 48.0;
 const SCALE: f32 = 64.0;
 const MAX_THUMBS: usize = 1500;
+const AHEAD: usize = 200;
 const SHADE: Color32 = Color32::from_black_alpha(165);
 const THEMES: [&str; 3] = ["Как в Windows", "Тёмная", "Светлая"];
 
@@ -1528,12 +1529,14 @@ impl App {
             let origin = ui.max_rect().min;
             let band = self.drag_band(ui, list, layout, view);
             let shown = layout.section_at(view.min.y)..=layout.section_at(view.max.y);
+            let mut seen = usize::MAX..0;
             for section in shown.clone() {
                 let photos = layout.photos(section);
                 let top = layout.top(section) + head;
                 let first = ((view.min.y - top) / tile).max(0.0) as usize;
                 let end = ((view.max.y - top) / tile).ceil().max(0.0) as usize;
                 for i in photos.start + first * columns..(photos.start + end * columns).min(photos.end) {
+                    seen = seen.start.min(i)..seen.end.max(i + 1);
                     let (row, column) = ((i - photos.start) / columns, (i - photos.start) % columns);
                     let min = origin + vec2(column as f32 * tile, top + row as f32 * tile);
                     let hit = self.thumb(ui, Rect::from_min_size(min, Vec2::splat(tile)), i, list[i]);
@@ -1541,6 +1544,10 @@ impl App {
                         action = Some((i, hit));
                     }
                 }
+            }
+            let ahead = seen.len().min(AHEAD);
+            for i in (seen.end..list.len()).take(ahead).chain((0..seen.start.min(list.len())).rev().take(ahead)) {
+                self.images.get(&self.folders[list[i].0].photos[list[i].1].path, Size::Thumb);
             }
             if let Some(band) = band {
                 ui.painter().rect(band, 2.0, look::accent().gamma_multiply(0.15), Stroke::new(1.0_f32, look::accent()), StrokeKind::Inside);
@@ -3181,6 +3188,126 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("лист.jpg")).unwrap(), bytes);
         drop(app);
         clean_up(&dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn big_archive() {
+        use std::time::Instant;
+        let root = PathBuf::from(std::env::var("VIEWER_ARCHIVE").expect("VIEWER_ARCHIVE: папка с большим архивом"));
+        let ctx = Context::default();
+        let store = std::env::temp_dir().join(format!("viewer-big-{}.tsv", std::process::id()));
+        let mut time = 0.0;
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            time += 0.016;
+            let start = Instant::now();
+            step(app, &ctx, time, events);
+            start.elapsed().as_secs_f64() * 1000.0
+        };
+        let show = |name: &str, mut all: Vec<f64>| {
+            all.sort_by(f64::total_cmp);
+            println!("{name}: обычно {:.1} мс, худший {:.1} мс", all[all.len() / 2], all[all.len() - 1]);
+        };
+        for run in ["первый запуск", "повторный запуск"] {
+            println!("== {run}");
+            let start = Instant::now();
+            let mut app = App::new(&ctx, root.clone(), None, 160.0);
+            app.store = Some(store.clone());
+            app.known = timeline::load(&store);
+            app.place = Place::Timeline;
+            println!("сведения прочитаны: {:.2} с", start.elapsed().as_secs_f64());
+            app.rescan(&ctx);
+            let (mut busy, mut found) = (vec![], None);
+            loop {
+                busy.push(frame(&mut app, vec![]));
+                if app.scan.is_none() && found.is_none() {
+                    found = Some(start.elapsed().as_secs_f64());
+                }
+                if app.scan.is_none() && app.dates.is_none() && app.folders.iter().flat_map(|f| &f.photos).all(|p| p.date.is_some()) {
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 900, "сведения не дочитываются");
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let count: usize = app.folders.iter().map(|f| f.photos.len()).sum();
+            println!("{count} фото в {} папках: найдены за {:.2} с, всё готово за {:.1} с", app.folders.len(), found.unwrap(), start.elapsed().as_secs_f64());
+            show("кадр во время чтения", busy);
+            let start = Instant::now();
+            app.save_dates();
+            println!("запись сведений: {:.0} мс", start.elapsed().as_secs_f64() * 1000.0);
+            if run == "первый запуск" {
+                continue;
+            }
+            let many = |frame: &mut dyn FnMut(&mut App, Vec<Event>) -> f64, app: &mut App, name: &str| show(name, (0..15).map(|_| frame(app, vec![])).collect());
+            many(&mut frame, &mut app, "лента, покой");
+            for i in 0..5 {
+                app.jump = Some(i as f32 * 90_000.0);
+                many(&mut frame, &mut app, "лента, прокрутка");
+            }
+            for row in [10.0, 23.0, 36.0, 49.0] {
+                let (start, before) = (Instant::now(), app.images.cache.len());
+                app.jump = Some(app.layout(count, 1200.0 - 256.0 - 24.0 - SCALE).tile * row);
+                let mut all = vec![];
+                loop {
+                    all.push(frame(&mut app, vec![]));
+                    let queue = app.images.queue.0.lock().unwrap();
+                    if all.len() > 3 && queue.jobs.is_empty() && queue.in_flight.is_empty() {
+                        break;
+                    }
+                    drop(queue);
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+                println!("новый экран: {} миниатюр за {:.2} с", app.images.cache.len() - before, start.elapsed().as_secs_f64());
+                show("  кадр при этом", all);
+                app.jump = Some(app.grid.0 + app.grid.1);
+                frame(&mut app, vec![]);
+                frame(&mut app, vec![]);
+                let list = app.list();
+                let view = app.layout(count, 1200.0 - 256.0 - 24.0 - SCALE);
+                let ready = (0..list.len()).filter(|&i| (app.grid.0..app.grid.0 + app.grid.1 - view.tile).contains(&view.row_top(i)));
+                let (ready, all) = ready.fold((0, 0), |n, i| (n.0 + app.images.cache.contains_key(&(app.path(list[i]), Size::Thumb)) as usize, n.1 + 1));
+                println!("  следующий экран: готово сразу {ready} из {all}");
+            }
+            for query in ["canon", "июль 2015", "нет такого"] {
+                app.query = query.into();
+                many(&mut frame, &mut app, &format!("поиск «{query}»"));
+                                println!("  найдено {}", app.list().len());
+            }
+            app.query.clear();
+            app.place = Place::Starred;
+            many(&mut frame, &mut app, "звёздочки");
+            app.show_place(Place::Timeline);
+            app.picked = app.list().iter().map(|&at| app.path(at)).collect();
+            many(&mut frame, &mut app, "выбрано всё");
+            app.drop_group();
+            app.view(true);
+            many(&mut frame, &mut app, "просмотр");
+        }
+        let mut app = App::new(&ctx, root, None, 160.0);
+        app.store = Some(store.clone());
+        while app.scan.is_some() {
+            frame(&mut app, vec![]);
+        }
+        let count: usize = app.folders.iter().map(|f| f.photos.len()).sum();
+        if count < 1000 {
+            let start = Instant::now();
+            app.switch_words(true);
+            while app.folders.iter().flat_map(|f| &f.photos).any(|p| p.words.is_none()) {
+                frame(&mut app, vec![]);
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let found = app.folders.iter().flat_map(|f| &f.photos).filter(|p| p.words.as_deref() != Some("")).count();
+            println!("чтение текста: {count} фото за {:.1} с, текст нашёлся на {found}", start.elapsed().as_secs_f64());
+            let start = Instant::now();
+            app.show_place(Place::Twins);
+            while app.twins_pending() {
+                frame(&mut app, vec![]);
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            println!("поиск дубликатов: {count} фото за {:.1} с", start.elapsed().as_secs_f64());
+            let _ = std::fs::remove_file(app.words_file().unwrap());
+        }
+        let _ = std::fs::remove_file(store);
     }
 
     #[test]
