@@ -207,15 +207,16 @@ impl App {
         }
     }
 
-    pub fn receive_changes(&mut self) {
+    pub fn receive_changes(&mut self, ctx: &Context) {
         if self.scan.is_some() || self.transfer.is_some() {
             return;
         }
         let Some(watch) = &self.watch else { return };
-        let news: Vec<News> = watch.rx.try_iter().collect();
+        let news: Vec<News> = watch.rx.try_iter().take(8).collect();
         if news.is_empty() {
             return;
         }
+        ctx.request_repaint();
         let mut gone = HashSet::new();
         for photo in self.folders.iter().flat_map(|f| &f.photos) {
             let path = &photo.path;

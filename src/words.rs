@@ -101,7 +101,7 @@ fn read_photo(decoder: &image::Decoder, reader: &Reader, path: &Path, turns: u8,
 pub struct Words {
     pub on: bool,
     pub seen: Seen,
-    rx: Option<mpsc::Receiver<(PathBuf, Stamp, String)>>,
+    rx: Option<mpsc::Receiver<(PathBuf, Stamp, Option<String>)>>,
     stop: Arc<AtomicBool>,
     pub left: usize,
     copy: Option<mpsc::Receiver<std::result::Result<String, String>>>,
@@ -168,14 +168,18 @@ impl App {
             return;
         }
         if let Some(rx) = self.words.rx.take() {
-            let mut fresh = vec![];
+            let (mut fresh, mut failed) = (vec![], std::collections::HashSet::new());
             let end = loop {
                 match rx.try_recv() {
-                    Ok(found) => fresh.push(found),
+                    Ok((path, stamp, Some(words))) => fresh.push((path, stamp, words)),
+                    Ok((path, ..)) => drop(failed.insert(path)),
                     Err(e) => break e == mpsc::TryRecvError::Disconnected,
                 }
             };
-            self.words.left = self.words.left.saturating_sub(fresh.len());
+            self.words.left = self.words.left.saturating_sub(fresh.len() + failed.len());
+            if !failed.is_empty() {
+                self.folders.iter_mut().flat_map(|f| &mut f.photos).filter(|p| failed.contains(&p.path)).for_each(|p| p.words = Some(String::new()));
+            }
             if !fresh.is_empty() {
                 if let Some(file) = self.words_file() {
                     let _ = add(&file, &fresh);
@@ -191,7 +195,10 @@ impl App {
                 self.words.rx = Some(rx);
                 return;
             }
-            self.words.left = 0;
+            if std::mem::take(&mut self.words.left) > 0 {
+                self.words.on = false;
+                return self.say(Err(tr("Поиск по тексту выключен: распознавание текста в Windows не запустилось").into()));
+            }
         }
         if self.scan.is_some() {
             return;
@@ -209,10 +216,10 @@ impl App {
             let next = AtomicUsize::new(0);
             let work = || {
                 let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
-                let tools = image::Decoder::new().and_then(|d| Ok((d, Reader::new()?)));
+                let Ok((decoder, reader)) = image::Decoder::new().and_then(|d| Ok((d, Reader::new()?))) else { return };
                 while let Some((path, stamp, turns)) = jobs.get(next.fetch_add(1, Relaxed)).filter(|_| !stop.load(Relaxed)) {
-                    let text = tools.as_ref().ok().filter(|_| !files::in_cloud(path)).and_then(|(d, r)| read_photo(d, r, path, *turns, 2400).ok());
-                    let text = text.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+                    let text = if files::in_cloud(path) { None } else { read_photo(&decoder, &reader, path, *turns, 2400).ok() };
+                    let text = text.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
                     if tx.send((path.clone(), *stamp, text)).is_err() {
                         break;
                     }

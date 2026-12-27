@@ -1377,7 +1377,7 @@ impl App {
             }
             Some(None) => {
                 painter.rect_filled(area, ROUND, look::card());
-                let text = if library::is_video(&path) { "" } else if area.width() < 88.0 || files::addons(&path).is_empty() { tr("Не читается") } else { tr("Нужно дополнение Windows") };
+                let text = if library::is_video(&path) { "" } else if files::in_cloud(&path) { tr("Файл в облаке") } else if area.width() < 88.0 || files::addons(&path).is_empty() { tr("Не читается") } else { tr("Нужно дополнение Windows") };
                 let mut job = epaint::text::LayoutJob::simple(text.to_owned(), FontId::proportional(12.0), look::muted(), area.width() - 8.0);
                 job.halign = Align::Center;
                 let text = painter.layout_job(job);
@@ -1862,7 +1862,7 @@ impl App {
             let text = if screen.is_some() { tr("Не удалось открыть файл") } else { tr("Загрузка…") };
             ui.painter().text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::GRAY);
         }
-        for p in &around {
+        for p in around.iter().filter(|p| !files::in_cloud(p)) {
             self.images.get(p, Size::Screen);
         }
         if library::is_video(&path) && self.show.is_none() {
@@ -2072,7 +2072,7 @@ impl App {
         if let Ok(e) = self.printed.1.try_recv() {
             self.say(Err(tf!("Окно печати не открылось: {}", e)));
         }
-        self.receive_changes();
+        self.receive_changes(ctx);
         self.receive_dates();
         self.run_words(ctx);
         match self.picker.as_ref().map(|rx| rx.try_recv()) {
@@ -3308,6 +3308,69 @@ mod tests {
             let _ = std::fs::remove_file(app.words_file().unwrap());
         }
         let _ = std::fs::remove_file(store);
+    }
+
+    #[test]
+    fn opens_long_paths() {
+        let base = std::env::temp_dir().join(format!("viewer-long-{}", std::process::id()));
+        let deep = (0..6).fold(base.clone(), |d, i| d.join(format!("{i}{}", "папка".repeat(10))));
+        std::fs::create_dir_all(&deep).unwrap();
+        let path = deep.join("снимок.jpg");
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/dated.jpg"), &path).unwrap();
+        assert!(path.as_os_str().len() > 300);
+        let decoder = image::Decoder::new().unwrap();
+        decoder.load(&path, 500).unwrap();
+        let inside = image::inside(Some(&decoder), &path);
+        assert!(inside.size[0] > 0 && inside.date.unwrap().taken);
+        assert_eq!(files::long(Path::new(r"C:\1.jpg")).to_string(), r"C:\1.jpg");
+        let name = "a".repeat(260);
+        assert_eq!(files::long(Path::new(&format!(r"\\server\{name}"))).to_string(), format!(r"\\?\UNC\server\{name}"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn cloud_files_stay_in_the_cloud() {
+        let ctx = Context::default();
+        let (dir, app) = library("cloud", &["1.jpg"], &ctx);
+        let path = dir.join("1.unknown");
+        std::fs::copy(dir.join("1.jpg"), &path).unwrap();
+        let decoder = image::Decoder::new().unwrap();
+        assert!(decoder.thumbnail(&path, 256).is_ok());
+        assert!(std::process::Command::new("attrib").arg("+O").arg(&path).status().unwrap().success());
+        assert!(files::in_cloud(&path) && decoder.thumbnail(&path, 256).is_err());
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
+    fn busy_photo_is_read_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let ctx = Context::default();
+        let (dir, mut app) = library("busy", &["1.jpg", "2.jpg"], &ctx);
+        app.store = Some(dir.join("photos.tsv"));
+        let log = |dir: &Path| std::fs::read_to_string(dir.join("text.tsv")).unwrap_or_default();
+        let mut time = 0.0;
+        let mut read = |app: &mut App| {
+            app.switch_words(true);
+            for _ in 0..2000 {
+                time += 0.02;
+                step(app, &ctx, time, vec![]);
+                if !app.words.on || app.folders[0].photos.iter().all(|p| p.words.is_some()) {
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("1.jpg")).unwrap();
+        read(&mut app);
+        if app.words.on {
+            assert!(log(&dir).contains("2.jpg") && !log(&dir).contains("1.jpg"));
+            drop(lock);
+            read(&mut app);
+            assert!(log(&dir).contains("1.jpg"));
+        }
+        drop(app);
+        clean_up(&dir);
     }
 
     #[test]

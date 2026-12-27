@@ -254,6 +254,15 @@ pub fn windows_light() -> bool {
     read.is_ok() && on != 0
 }
 
+pub fn long(path: &Path) -> HSTRING {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\") {
+        _ if text.len() < 240 || text.starts_with(r"\\?\") => HSTRING::from(path),
+        Some(share) => HSTRING::from(format!(r"\\?\UNC\{share}")),
+        None => HSTRING::from(format!(r"\\?\{text}")),
+    }
+}
+
 pub fn in_cloud(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| cloud_only(&m))
 }

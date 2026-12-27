@@ -502,6 +502,8 @@ const WORDS: &[[&str; LANGS.len()]] = &[
     ["Удалить рамку", "Delete frame", "Видалити рамку", "Выдаліць рамку", "Usuń ramkę"],
     ["Ищу фото на листе…", "Looking for photos on the sheet…", "Шукаю фото на аркуші…", "Шукаю фота на аркушы…", "Szukanie zdjęć na arkuszu…"],
     ["Лист с фото", "Sheet with photos", "Аркуш із фото", "Аркуш з фота", "Arkusz ze zdjęciami"],
+    ["Файл в облаке", "File is in the cloud", "Файл у хмарі", "Файл у воблаку", "Plik w chmurze"],
+    ["Поиск по тексту выключен: распознавание текста в Windows не запустилось", "Text search is off: text recognition in Windows did not start", "Пошук за текстом вимкнено: розпізнавання тексту у Windows не запустилося", "Пошук па тэксце выключаны: распазнаванне тэксту ў Windows не запусцілася", "Wyszukiwanie tekstu wyłączone: rozpoznawanie tekstu w Windows się nie uruchomiło"],
     ["Рамка обрезки", "Crop frame", "Рамка обрізання", "Рамка абрэзкі", "Ramka kadrowania"],
     ["Получилось не для всех фото: {} из {}. Остальные с тех пор изменились", "Done for some photos only: {} of {}. The rest have changed since", "Вийшло не для всіх фото: {} із {}. Решта відтоді змінилася", "Атрымалася не для ўсіх фота: {} з {}. Астатнія з таго часу змяніліся", "Udało się nie dla wszystkich zdjęć: {} z {}. Pozostałe od tego czasu się zmieniły"],
     ["Повторять нечего", "Nothing to redo", "Повторювати нічого", "Паўтараць няма чаго", "Nie ma czego ponawiać"],

@@ -47,13 +47,13 @@ impl Decoder {
             let bytes = crate::ora::Zip::open(path).and_then(|mut z| z.read("Thumbnails/thumbnail.png")).map_err(broken)?;
             self.read(&bytes, side)
         };
-        self.shell_thumbnail(path, side).or_else(|e| if crate::ora::is_ora(path) { small() } else { Err(e) }).or_else(|_| self.load(path, side))
+        self.shell_thumbnail(path, side).or_else(|e| if crate::files::in_cloud(path) { Err(e) } else if crate::ora::is_ora(path) { small().or_else(|_| self.load(path, side)) } else { self.load(path, side) })
     }
 
     pub fn size(&self, path: &Path) -> Result<[u32; 2]> {
         let (mut w, mut h) = (0, 0);
         unsafe {
-            let file = self.wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+            let file = self.wic.CreateDecoderFromFilename(&crate::files::long(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
             file.GetFrame(0)?.GetSize(&mut w, &mut h)?;
         }
         Ok([w, h])
@@ -78,7 +78,7 @@ impl Decoder {
             return if crate::ora::is_ora(&source) || crate::files::in_cloud(&source) { None } else { self.taken(&source) };
         }
         unsafe {
-            let decoder = self.wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+            let decoder = self.wic.CreateDecoderFromFilename(&crate::files::long(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
             let reader = decoder.GetFrame(0).ok()?.GetMetadataQueryReader().ok()?;
             let places = [
                 w!("/app1/ifd/exif/{ushort=36867}"),
@@ -100,7 +100,7 @@ impl Decoder {
             return self.read(&bytes, max_side);
         }
         self.decode(max_side, |wic| unsafe {
-            wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+            wic.CreateDecoderFromFilename(&crate::files::long(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
         })
     }
 
@@ -312,7 +312,7 @@ fn write(photo: &ColorImage, jpeg: bool, source: &Path, send: bool) -> Result<Ve
 }
 
 unsafe fn copy_details(wic: &IWICImagingFactory, source: &Path, frame: &IWICBitmapFrameEncode, with_place: bool) -> Result<()> {
-    let decoder = wic.CreateDecoderFromFilename(&HSTRING::from(source), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+    let decoder = wic.CreateDecoderFromFilename(&crate::files::long(source), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
     let reader = decoder.GetFrame(0)?.GetMetadataQueryReader()?;
     let writer = frame.GetMetadataQueryWriter()?;
     if let Some(text) = caption_in(&reader).filter(|_| with_place) {
@@ -433,7 +433,7 @@ pub fn place(path: &Path) -> Option<[f64; 2]> {
         return None;
     }
     unsafe {
-        let file = Decoder::new().ok()?.wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let file = Decoder::new().ok()?.wic.CreateDecoderFromFilename(&crate::files::long(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
         let reader = file.GetFrame(0).ok()?.GetMetadataQueryReader().ok()?;
         let degrees = |tag: u32, back: &str| ["/app1/ifd/gps", "/ifd/gps"].iter().find_map(|root| {
             let (name, side) = (HSTRING::from(format!("{root}/{{ushort={tag}}}")), HSTRING::from(format!("{root}/{{ushort={}}}", tag - 1)));
@@ -459,7 +459,7 @@ pub fn caption(path: &Path) -> Option<String> {
         return None;
     }
     unsafe {
-        let decoder = Decoder::new().ok()?.wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let decoder = Decoder::new().ok()?.wic.CreateDecoderFromFilename(&crate::files::long(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
         caption_in(&decoder.GetFrame(0).ok()?.GetMetadataQueryReader().ok()?)
     }
 }
@@ -519,7 +519,7 @@ pub fn inside(decoder: Option<&Decoder>, path: &Path) -> Inside {
     let date = Some(date(decoder, path));
     let Some(decoder) = decoder.filter(|_| !crate::files::in_cloud(path)) else { return Inside { date, ..Default::default() } };
     let read = || unsafe {
-        let decoder = decoder.wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let decoder = decoder.wic.CreateDecoderFromFilename(&crate::files::long(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
         let frame = decoder.GetFrame(0)?;
         let mut found = Inside::default();
         let [w, h] = &mut found.size;
@@ -570,7 +570,7 @@ fn exposure(seconds: f64) -> String {
 
 impl Decoder {
     unsafe fn shot(&self, path: &Path, out: &mut Vec<(&'static str, String)>) -> Result<()> {
-        let decoder = self.wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let decoder = self.wic.CreateDecoderFromFilename(&crate::files::long(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
         let frame = decoder.GetFrame(0)?;
         if let Ok(reader) = frame.GetMetadataQueryReader() {
             let value = |name: PCWSTR| {

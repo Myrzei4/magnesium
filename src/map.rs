@@ -4,7 +4,7 @@ use crate::{
     look, App,
 };
 use eframe::egui::*;
-use std::{collections::HashMap, path::Path, sync::mpsc, thread};
+use std::{collections::{HashMap, HashSet}, path::Path, sync::mpsc, thread};
 use windows::{
     core::{w, Error, Result, HSTRING, PCWSTR},
     Win32::Networking::WinHttp::*,
@@ -18,12 +18,13 @@ type Loaded = (Tile, Option<ColorImage>);
 pub struct Map {
     pub on: bool,
     tiles: HashMap<Tile, Option<TextureHandle>>,
+    asked: HashSet<Tile>,
     pipe: (mpsc::Sender<Loaded>, mpsc::Receiver<Loaded>),
 }
 
 impl Default for Map {
     fn default() -> Self {
-        Self { on: false, tiles: HashMap::new(), pipe: mpsc::channel() }
+        Self { on: false, tiles: HashMap::new(), asked: HashSet::new(), pipe: mpsc::channel() }
     }
 }
 
@@ -111,6 +112,7 @@ impl App {
     fn draw_map(&mut self, ui: &Ui, rect: Rect, place: [f64; 2]) {
         while let Ok((tile, photo)) = self.map.pipe.1.try_recv() {
             let texture = photo.map(|p| ui.ctx().load_texture("map", p, TextureOptions::LINEAR));
+            self.map.asked.remove(&tile);
             self.map.tiles.insert(tile, texture);
         }
         if self.map.tiles.len() > 200 {
@@ -134,7 +136,7 @@ impl App {
                         painter.image(texture.id(), Rect::from_min_size(min, Vec2::splat(SIDE as f32)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
                     }
                     Some(None) => lost = true,
-                    None => wanted.push(tile),
+                    None => if self.map.asked.insert(tile) { wanted.push(tile) },
                 }
             }
         }
@@ -149,7 +151,6 @@ impl App {
         if wanted.is_empty() {
             return;
         }
-        wanted.iter().for_each(|t| drop(self.map.tiles.insert(*t, None)));
         let (tx, ctx) = (self.map.pipe.0.clone(), ui.ctx().clone());
         let cache = self.store.as_ref().map(|s| s.with_file_name("map"));
         thread::spawn(move || {
@@ -174,6 +175,21 @@ mod tests {
         let tile = |place| project(place).map(|v| (v / SIDE) as u32);
         assert_eq!((tile([0.0, 0.0]), tile([52.2297, 21.0122])), ([8192, 8192], [9148, 5394]));
         assert_eq!(tile([89.0, -180.0]), [0, 0]);
+    }
+
+    #[test]
+    fn waiting_is_not_a_failure() {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx, std::path::PathBuf::new(), None, 160.0);
+        app.map.on = true;
+        app.map.asked = (0..25).map(|i| (9146 + i % 5, 5392 + i / 5)).collect();
+        let lost = |app: &mut App| {
+            let out = ctx.run(RawInput::default(), |ctx| drop(CentralPanel::default().show(ctx, |ui| app.place_field(ui, [52.2297, 21.0122]))));
+            out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == tr("Карта не загрузилась")))
+        };
+        assert!(!lost(&mut app));
+        app.map.pipe.0.send(((9148, 5394), None)).unwrap();
+        assert!(lost(&mut app));
     }
 
     #[test]
