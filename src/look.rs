@@ -99,6 +99,8 @@ pub mod icon {
     pub const COMPARE: &str = "\u{E89A}";
     pub const CUT: &str = "\u{E8C6}";
     pub const ALBUM: &str = "\u{E8F1}";
+    pub const CARD: &str = "\u{E7F1}";
+    pub const PHONE: &str = "\u{E8EA}";
     pub const TWINS: &str = "\u{F5ED}";
 }
 

@@ -554,15 +554,18 @@ pub fn date(decoder: Option<&Decoder>, path: &Path) -> Date {
     if let Some(text) = decoder.filter(|_| !crate::files::in_cloud(path)).and_then(|d| d.taken(path)) {
         return Date { text, taken: true };
     }
-    let changed = || unsafe {
-        let time = std::fs::metadata(path).ok()?.last_write_time();
-        let time = FILETIME { dwLowDateTime: time as u32, dwHighDateTime: (time >> 32) as u32 };
-        let (mut utc, mut t) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    let changed = std::fs::metadata(path).ok().and_then(|m| local_time(m.last_write_time()));
+    Date { text: changed.unwrap_or_default(), taken: false }
+}
+
+pub fn local_time(time: u64) -> Option<String> {
+    let time = FILETIME { dwLowDateTime: time as u32, dwHighDateTime: (time >> 32) as u32 };
+    let (mut utc, mut t) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
         FileTimeToSystemTime(&time, &mut utc).ok()?;
         SystemTimeToTzSpecificLocalTime(None, &utc, &mut t).ok()?;
-        Some(format!("{:04}:{:02}:{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond))
-    };
-    Date { text: changed().unwrap_or_default(), taken: false }
+    }
+    Some(format!("{:04}:{:02}:{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond))
 }
 
 unsafe fn orientation(frame: &IWICBitmapFrameDecode) -> WICBitmapTransformOptions {

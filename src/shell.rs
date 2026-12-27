@@ -2,7 +2,7 @@ use crate::{
     file_name, files, group,
     lang::{tf, tr},
     look::{self, icon, icon_button, row},
-    App, Order, Place, ORDERS,
+    App, Offer, Order, Place, ORDERS,
 };
 use eframe::egui::{self, *};
 
@@ -64,6 +64,20 @@ impl App {
             if line.clicked() {
                 chosen = Some(place);
             }
+        }
+        let damaged = self.damaged_count();
+        if damaged > 0 && row(ui, icon::REPAIR, tr("Повреждённые"), &damaged.to_string(), 0.0, self.place == Place::Damaged && !self.searching()).clicked() {
+            chosen = Some(Place::Damaged);
+        }
+        let mut import = None;
+        for source in self.devices.found.iter().flatten() {
+            let line = row(ui, if source.phone { icon::PHONE } else { icon::CARD }, &source.name, "", 0.0, false);
+            if line.on_hover_text(tr("Импорт фото и видео с этого устройства")).clicked() {
+                import = Some(source.clone());
+            }
+        }
+        if let Some(source) = import {
+            self.ask_import(source, ui.ctx());
         }
         let albums = self.album_list();
         if !albums.is_empty() {
@@ -164,6 +178,9 @@ impl App {
         if let Some(job) = &self.packing {
             return Some(tf!("Готовлю копии: {} из {}", job.done, job.total));
         }
+        if let Some(job) = &self.job {
+            return Some(job.progress());
+        }
         if let Some(job) = &self.repair {
             let text = tf!("Проверяю папку: {} из {}, исправлено: {}", job.done, job.total, job.saved.len());
             return Some(if job.whole { text } else { tr("Чиню…").into() });
@@ -186,9 +203,11 @@ impl App {
             ui.set_height(look::ROW);
             ui.add_space(8.0);
             ui.add(Spinner::new().size(14.0).color(look::secondary()));
-            if let Some(job) = self.repair.as_ref().filter(|j| j.whole && self.transfer.is_none() && self.packing.is_none()) {
+            let repair = self.repair.as_ref().filter(|j| j.whole).map(|j| &j.stop);
+            let stop = self.job.as_ref().map(|j| &j.stop).or(repair);
+            if let Some(stop) = stop.filter(|_| self.transfer.is_none() && self.packing.is_none()) {
                 if icon_button(ui, icon::CLOSE, tr("Стоп"), "").clicked() {
-                    job.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             ui.add(Label::new(RichText::new(text).small().color(look::secondary())).truncate());
@@ -202,6 +221,7 @@ impl App {
             Place::Timeline => tr("Все фото").into(),
             Place::Starred => tr("Со звёздочкой").into(),
             Place::Twins => tr("Дубликаты").into(),
+            Place::Damaged => tr("Повреждённые").into(),
             Place::Album(_) => self.current_album().map_or(String::new(), |t| self.album_name(&t)),
             Place::Folder(f) => self.folders.get(f).map_or(String::new(), |f| file_name(&f.path)),
         };
@@ -345,7 +365,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let Some(&first) = group.first() else { return };
         let single = group.len() == 1;
-        if single && self.is_damaged(first) && self.repair.is_none() {
+        if single && self.is_damaged(first) && crate::is_jpeg(&self.path(first)) && self.repair.is_none() {
             let hint = tr("Файл повреждён. Сохранить рядом исправленную копию, оригинал не меняется");
             if look::button(ui, icon::REPAIR, tr("Починить")).on_hover_text(hint).clicked() {
                 self.start_repair(first.0, Some(first.1), &ctx);
@@ -492,7 +512,7 @@ impl App {
         }
     }
 
-    fn is_damaged(&self, (f, p): At) -> bool {
+    pub fn is_damaged(&self, (f, p): At) -> bool {
         self.damage.get(&self.folders[f].photos[p].path) == Some(&true)
     }
 
@@ -528,7 +548,7 @@ impl App {
 
     pub fn toast(&mut self, ctx: &Context, area: Rect, raised: bool) {
         let now = ctx.input(|i| i.time);
-        let busy = self.progress().filter(|_| self.viewing && (self.transfer.is_some() || self.repair.is_some() || self.packing.is_some()));
+        let busy = self.progress().filter(|_| self.viewing && (self.transfer.is_some() || self.repair.is_some() || self.packing.is_some() || self.job.is_some()));
         let text = self.error.clone().or_else(|| self.info.clone());
         if text != self.said.0 {
             self.said = (text.clone(), now);
@@ -556,13 +576,25 @@ impl App {
                     ui.add_space(8.0);
                     let color = if self.error.is_some() { look::danger() } else { look::ink() };
                     let undo = text.is_some() && text == self.undo_offer && !self.undo.is_empty();
-                    let width = ui.available_width() - if undo { 160.0 } else { 48.0 };
+                    let offer = self.offer.as_ref().filter(|o| text.as_ref() == Some(&o.0)).map(|o| match o.1 {
+                        Offer::Import(_) => tr("Импорт"),
+                        Offer::Damaged => tr("Показать"),
+                    });
+                    let width = ui.available_width() - if undo || offer.is_some() { 160.0 } else { 48.0 };
                     let label = look::cut(ui, &text.unwrap_or_default(), width, color);
                     if !self.report.is_empty() {
                         label.on_hover_text(&self.report);
                     }
                     if undo && ui.add(Button::new(tr("Отменить")).min_size(vec2(0.0, look::ROW))).on_hover_text("Ctrl+Z").clicked() {
                         self.undo(false, ui.ctx());
+                    }
+                    if offer.is_some_and(|name| ui.add(Button::new(name).min_size(vec2(0.0, look::ROW))).clicked()) {
+                        (self.info, self.report) = (None, String::new());
+                        match self.offer.take() {
+                            Some((_, Offer::Import(source))) => self.ask_import(source, ui.ctx()),
+                            Some((_, Offer::Damaged)) => self.show_place(Place::Damaged),
+                            None => {}
+                        }
                     }
                     if icon_button(ui, icon::CLOSE, tr("Скрыть"), "").clicked() {
                         (self.error, self.info, self.report) = (None, None, String::new());

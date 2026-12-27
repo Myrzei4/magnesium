@@ -1,22 +1,23 @@
 use crate::{
+    device::Held,
     library::{self, Folder},
     App, Place,
 };
 use eframe::egui::Context;
 use std::{
     collections::{HashMap, HashSet},
-    fs::{File, OpenOptions},
-    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
+    fs::OpenOptions,
+    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::Ordering::SeqCst,
         mpsc::{self, RecvTimeoutError},
         Arc,
     },
     thread,
     time::{Duration, Instant},
 };
-use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*, System::IO::CancelIoEx};
+use windows::Win32::Storage::FileSystem::*;
 
 const QUIET: Duration = Duration::from_millis(300);
 const LONGEST: Duration = Duration::from_secs(1);
@@ -37,30 +38,33 @@ pub struct Watch {
     root: PathBuf,
     deep: bool,
     rx: mpsc::Receiver<News>,
-    // ponytail: открытая папка мешает безопасно извлечь флешку, пока программа работает;
-    // лечится ответом на DBT_DEVICEQUERYREMOVE.
-    folder: Arc<File>,
-    stop: Arc<AtomicBool>,
+    held: Arc<Held>,
     thread: thread::JoinHandle<()>,
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        self.stop.store(true, Relaxed);
-        let _ = unsafe { CancelIoEx(HANDLE(self.folder.as_raw_handle()), None) };
+        self.held.cancel();
+        self.held.forget();
     }
 }
 
 impl Watch {
-    fn new(root: &Path, deep: bool, ctx: &Context) -> Option<Self> {
+    pub fn finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    pub fn new(root: &Path, deep: bool, ctx: &Context) -> Option<Self> {
         let mut options = OpenOptions::new();
         let options = options.access_mode(FILE_LIST_DIRECTORY.0).share_mode(7).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
-        let folder = Arc::new(options.open(root).ok()?);
-        let stop = Arc::new(AtomicBool::new(false));
+        let held = Held::new(options.open(root).ok()?);
         let ((to_reader, events), (tx, rx)) = (mpsc::channel(), mpsc::channel());
         let thread = {
-            let (root, folder, stop) = (root.to_owned(), folder.clone(), stop.clone());
-            thread::spawn(move || listen(&root, deep, &folder, &stop, &to_reader))
+            let (root, held) = (root.to_owned(), held.clone());
+            thread::spawn(move || {
+                listen(&root, deep, &held, &to_reader);
+                held.ended.store(true, SeqCst);
+            })
         };
         let (place, ctx) = (root.to_owned(), ctx.clone());
         thread::spawn(move || read_changed(&place, deep, &events, |news| {
@@ -68,17 +72,17 @@ impl Watch {
             ctx.request_repaint();
             sent
         }));
-        Some(Self { root: root.to_owned(), deep, rx, folder, stop, thread })
+        Some(Self { root: root.to_owned(), deep, rx, held, thread })
     }
 }
 
-fn listen(root: &Path, deep: bool, folder: &File, stop: &AtomicBool, tx: &mpsc::Sender<Event>) {
+fn listen(root: &Path, deep: bool, held: &Held, tx: &mpsc::Sender<Event>) {
     let mut buffer = vec![0u32; 16 * 1024];
     let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
-    while !stop.load(Relaxed) {
+    while !held.stop.load(SeqCst) {
         let mut len = 0;
         let size = (buffer.len() * 4) as u32;
-        let read = unsafe { ReadDirectoryChangesW(HANDLE(folder.as_raw_handle()), buffer.as_mut_ptr() as _, size, deep, filter, Some(&mut len), None, None) };
+        let read = unsafe { ReadDirectoryChangesW(held.handle(), buffer.as_mut_ptr() as _, size, deep, filter, Some(&mut len), None, None) };
         if read.is_err() {
             return;
         }
@@ -197,7 +201,7 @@ fn read_changed(root: &Path, deep: bool, events: &mpsc::Receiver<Event>, send: i
 
 impl App {
     pub fn watch(&mut self, ctx: &Context) {
-        if self.watching && !self.watch.as_ref().is_some_and(|w| w.root == self.root && w.deep != self.alone && !w.thread.is_finished()) {
+        if self.watching && !self.watch.as_ref().is_some_and(|w| w.root == self.root && w.deep != self.alone && !w.finished()) {
             self.watch = None;
             self.watch = Watch::new(&self.root, !self.alone, ctx);
         }

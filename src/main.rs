@@ -3,6 +3,7 @@ mod albums;
 mod compare;
 mod cutout;
 mod dates;
+mod device;
 mod edit;
 mod files;
 mod graph;
@@ -18,6 +19,8 @@ mod setup;
 mod share;
 mod shell;
 mod sketch;
+mod import;
+mod safety;
 mod tags;
 mod timeline;
 mod twins;
@@ -236,6 +239,12 @@ enum Place {
     Timeline,
     Twins,
     Album(u64),
+    Damaged,
+}
+
+enum Offer {
+    Import(import::Source),
+    Damaged,
 }
 
 struct App {
@@ -262,6 +271,13 @@ struct App {
     theme: usize,
     light: Option<bool>,
     undo_offer: Option<String>,
+    offer: Option<(String, Offer)>,
+    devices: device::Devices,
+    import: Option<import::Dialog>,
+    job: Option<safety::Job>,
+    backup: Option<PathBuf>,
+    backup_pick: bool,
+    backup_done: Option<(PathBuf, String)>,
     watching: bool,
     watch: Option<watch::Watch>,
     picked: HashSet<PathBuf>,
@@ -359,7 +375,11 @@ impl App {
         let mut app = Self::new(&cc.egui_ctx, root, pending, tile.clamp(96.0, 256.0));
         app.last_window = load("window");
         app.watching = true;
+        device::start(&cc.egui_ctx);
         app.watch(&cc.egui_ctx);
+        app.backup = load("backup").filter(|t| !t.is_empty()).map(PathBuf::from);
+        app.backup_done = load("backup_done").and_then(|t| t.split_once('\t').map(|(date, root)| (PathBuf::from(root), date.to_owned())));
+        let _ = std::env::set_current_dir(std::env::temp_dir());
         app.order = load("order").and_then(|t| ORDERS.get(t.parse::<usize>().ok()?)).map_or(Order::Name, |o| o.0);
         app.interval = load("interval").and_then(|t| t.parse().ok()).unwrap_or(4.0_f32).clamp(1.0, 60.0);
         app.theme = load("theme").and_then(|t| t.parse().ok()).filter(|t| *t < THEMES.len()).unwrap_or(0);
@@ -399,6 +419,13 @@ impl App {
             theme: 1,
             light: None,
             undo_offer: None,
+            offer: None,
+            devices: Default::default(),
+            import: None,
+            job: None,
+            backup: None,
+            backup_pick: false,
+            backup_done: None,
             watching: false,
             watch: None,
             picked: HashSet::new(),
@@ -668,6 +695,7 @@ impl App {
             Place::Folder(_) => return vec![],
             Place::Timeline | Place::Twins => return self.timeline.clone(),
             Place::Starred => (0..self.folders.len()).flat_map(all).filter(|&(f, p)| self.folders[f].photos[p].starred).collect(),
+            Place::Damaged => (0..self.folders.len()).flat_map(all).filter(|&at| self.is_damaged(at)).collect(),
             Place::Album(id) => (0..self.folders.len()).flat_map(all).filter(|&(f, p)| self.folders[f].photos[p].albums.iter().any(|t| albums::id(t) == id)).collect(),
         };
         if self.order != Order::Name {
@@ -1039,6 +1067,41 @@ impl App {
                     }
                 });
                 line(ui);
+                let bad = self.backup.as_ref().is_some_and(|to| safety::overlap(&self.root, to));
+                let about = match &self.backup {
+                    None => tr("Копирует всё из папки с фото на другой диск и проверяет каждый файл").to_owned(),
+                    Some(_) if bad => tr("Копия не может лежать внутри папки с фото. Выберите другую папку").into(),
+                    Some(to) => {
+                        let when = self.backup_done.as_ref().filter(|d| d.0 == self.root).and_then(|d| library::Date { text: d.1.clone(), taken: true }.when());
+                        let when = when.map_or_else(|| tr("ещё не делалась").to_owned(), |w| tf!("последняя {}", w));
+                        let near = if safety::one_disk(&self.root, to) { tr(". Это тот же диск: если он сломается, пропадут обе копии") } else { "" };
+                        format!("{}, {when}{near}", to.display())
+                    }
+                };
+                let (free, mut pick) = (self.job.is_none() && self.scan.is_none(), false);
+                setting(ui, tr("Резервная копия"), &about, &mut |ui| {
+                    if self.backup.is_none() || bad {
+                        pick = ui.add_enabled(self.picker.is_none(), Button::new(tr("Выбрать папку")).min_size(vec2(0.0, look::ROW))).clicked();
+                        return;
+                    }
+                    if ui.add_enabled(free, Button::new(tr("Скопировать")).min_size(vec2(0.0, look::ROW))).clicked() {
+                        self.settings = false;
+                        self.start_backup(ui.ctx());
+                    }
+                    pick = look::icon_button(ui, icon::OPEN, tr("Выбрать другую папку для копии"), "").clicked() && self.picker.is_none();
+                });
+                if pick {
+                    self.backup_pick = true;
+                    self.pick_folder(tr("Куда делать резервную копию"), ctx);
+                }
+                line(ui);
+                setting(ui, tr("Проверка архива"), tr("Ищет повреждённые снимки во всех папках. Файлы не меняются"), &mut |ui| {
+                    if ui.add_enabled(free && !self.folders.is_empty(), Button::new(tr("Проверить")).min_size(vec2(0.0, look::ROW))).clicked() {
+                        self.settings = false;
+                        self.start_check(ui.ctx());
+                    }
+                });
+                line(ui);
                 setting(ui, tr("Продвинутое редактирование"), tr("Слои, непрозрачность и файлы .ora для Krita. Когда выключено, рисование простое, как в Paint"), &mut |ui| {
                     look::switch(ui, &mut self.pen.advanced, tr("Продвинутое редактирование"));
                 });
@@ -1098,7 +1161,7 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::F5)) {
             return self.rescan(ctx);
         }
-        if self.asking.is_some() || self.settings || self.rename.is_some() || self.album_dialog.is_some() || self.date_dialog.is_some() || self.small.is_some() {
+        if self.asking.is_some() || self.settings || self.rename.is_some() || self.album_dialog.is_some() || self.date_dialog.is_some() || self.small.is_some() || self.import.is_some() {
             return;
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
@@ -1909,6 +1972,8 @@ impl App {
         self.receive_deleted();
         self.receive_transfer(ctx);
         self.receive_packing();
+        self.receive_job();
+        self.watch_devices(ctx);
         if let Ok(e) = self.printed.1.try_recv() {
             self.say(Err(tf!("Окно печати не открылось: {}", e)));
         }
@@ -1917,7 +1982,9 @@ impl App {
         match self.picker.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(root)) => {
                 self.picker = None;
-                if let Some((paths, moving)) = self.bring.take() {
+                if std::mem::take(&mut self.backup_pick) {
+                    self.backup = Some(root);
+                } else if let Some((paths, moving)) = self.bring.take() {
                     self.start_transfer(paths, moving, root, ctx);
                 } else if let Some(group) = self.pack.take() {
                     self.start_packing(group, Some(root), ctx);
@@ -1927,7 +1994,7 @@ impl App {
                     self.rescan(ctx);
                 }
             }
-            Some(Err(mpsc::TryRecvError::Disconnected)) => (self.picker, self.bring, self.pack) = (None, None, None),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => (self.picker, self.bring, self.pack, self.backup_pick) = (None, None, None, false),
             _ => {}
         }
         self.refresh_timeline(ctx);
@@ -1989,6 +2056,7 @@ impl App {
                         (_, Place::Twins) if self.twins_pending() => tr("Ищу одинаковые и похожие снимки…"),
                         (_, Place::Twins) => tr("Одинаковых и похожих снимков нет."),
                         (_, Place::Album(_)) => tr("В этом альбоме больше нет фото."),
+                        (_, Place::Damaged) => tr("Повреждённых фото больше нет."),
                         (_, Place::Starred) => tr("Пока нет фото со звёздочкой. Выберите фото и нажмите пробел."),
                         _ => tr("Здесь нет фотографий. Выберите другую папку."),
                     };
@@ -2009,6 +2077,7 @@ impl App {
         self.album_window(ctx);
         self.date_window(ctx);
         self.small_window(ctx);
+        self.import_window(ctx);
         self.images.wanted.sort_by_key(|k| k.1 == Size::Thumb || !self.viewing);
         self.images.submit();
     }
@@ -2037,6 +2106,9 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if let Some(job) = &self.job {
+            job.stop.store(true, Relaxed);
+        }
         self.save_caption();
     }
 
@@ -2059,6 +2131,8 @@ impl eframe::App for App {
         storage.set_string("details", self.details_open.to_string());
         storage.set_string("advanced", self.pen.advanced.to_string());
         storage.set_string("lang", lang::LANGS[lang::now()].0.to_owned());
+        storage.set_string("backup", self.backup.as_ref().map_or(String::new(), |p| p.to_string_lossy().into_owned()));
+        storage.set_string("backup_done", self.backup_done.as_ref().map_or(String::new(), |(root, date)| format!("{date}\t{}", root.display())));
         self.save_dates();
         storage.set_string("interval", self.interval.to_string());
     }
@@ -2978,6 +3052,49 @@ mod tests {
         }
         let saved = image::full(&app.selected_path().unwrap(), 0, None).unwrap();
         assert_eq!((saved[(150, 100)], saved[(20, 20)]), (Color32::from_rgb(53, 48, 58), photo[(20, 20)]));
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
+    fn import_backup_and_check() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("safety", &["архив/1.jpg", "card/DCIM/2.jpg", "disk/x.jpg"], &ctx);
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        std::fs::copy(data.join("dated.jpg"), dir.join("card/DCIM/2.jpg")).unwrap();
+        let photo = std::fs::read(data.join("photo.jpg")).unwrap();
+        overwrite(&dir.join("архив/1.jpg"), &photo[..photo.len() / 2]);
+        app.root = dir.join("архив");
+        app.rescan(&ctx);
+        let wait = |app: &mut App, time: f64| for _ in 0..1000 {
+            step(app, &ctx, time, vec![]);
+            if app.job.is_none() && app.scan.is_none() && app.import.as_ref().is_none_or(|i| i.ready()) {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        };
+        wait(&mut app, 0.5);
+        app.devices.found = Some(vec![import::Source { id: dir.join("card").to_string_lossy().into_owned(), name: "CANON".into(), phone: false }]);
+        press(&mut app, &ctx, 1.0, "CANON");
+        wait(&mut app, 1.5);
+        press(&mut app, &ctx, 2.0, "Импортировать");
+        wait(&mut app, 2.5);
+        assert!(app.error.is_none() && app.info.is_some(), "{:?}", app.error);
+        assert!(dir.join("архив/2019/2019-02-03/2.jpg").exists());
+        app.backup = Some(dir.join("disk"));
+        press(&mut app, &ctx, 3.0, "Настройки");
+        press(&mut app, &ctx, 3.5, "Скопировать");
+        wait(&mut app, 4.0);
+        assert!(!app.settings && app.error.is_none() && app.backup_done.is_some());
+        assert!(dir.join("disk/архив/2019/2019-02-03/2.jpg").exists() && dir.join("disk/архив/1.jpg").exists());
+        app.rescan(&ctx);
+        wait(&mut app, 4.5);
+        press(&mut app, &ctx, 5.0, "Настройки");
+        press(&mut app, &ctx, 5.5, "Проверить");
+        wait(&mut app, 6.0);
+        press(&mut app, &ctx, 6.5, "Показать");
+        assert!(app.place == Place::Damaged);
+        assert_eq!(app.list().iter().map(|&at| file_name(&app.path(at))).collect::<Vec<_>>(), ["1.jpg"]);
         drop(app);
         clean_up(&dir);
     }
