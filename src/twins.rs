@@ -7,7 +7,6 @@ use crate::{
 use eframe::egui::{ColorImage, Context};
 use std::{
     collections::{HashMap, HashSet},
-    hash::{DefaultHasher, Hasher},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
@@ -104,9 +103,7 @@ fn look(path: &Path, stamp: Stamp, decoder: Option<&image::Decoder>) -> Known {
 }
 
 fn content(path: &Path) -> Option<u64> {
-    let mut hash = DefaultHasher::new();
-    hash.write(&std::fs::read(path).ok()?);
-    Some(hash.finish())
+    crate::safety::digest(path).ok()
 }
 
 fn spread(count: usize, threads: usize, work: impl Fn(&mut dyn Iterator<Item = usize>) + Sync) {

@@ -10,6 +10,9 @@ use std::path::PathBuf;
 impl App {
     pub fn start_compare(&mut self, group: &[(usize, usize)]) {
         if let [a, b] = *group {
+            if self.no_video(group) {
+                return;
+            }
             self.compare = Some([self.path(a), self.path(b)]);
             (self.zoom, self.pan) = (1.0, Vec2::ZERO);
             (self.error, self.info) = (None, None);

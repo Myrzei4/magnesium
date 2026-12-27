@@ -21,6 +21,7 @@ mod shell;
 mod sketch;
 mod import;
 mod map;
+mod scans;
 mod words;
 mod safety;
 mod tags;
@@ -150,6 +151,7 @@ impl Images {
                     let limit = || ctx.input(|i| i.max_texture_side) as u32;
                     let image = match key.1 {
                         Size::Thumb => decoder.thumbnail(&key.0, THUMB_SIDE),
+                        Size::Screen if library::is_video(&key.0) => decoder.thumbnail(&key.0, 1280),
                         Size::Screen => decoder.load(&key.0, SCREEN_SIDE.min(limit())),
                         Size::Original => decoder.load(&key.0, limit()),
                     };
@@ -334,6 +336,7 @@ struct App {
     sketch: Option<sketch::Sketch>,
     edit: Option<edit::Edit>,
     cutout: Option<cutout::Cutout>,
+    scans: Option<scans::Scans>,
     pen: sketch::Pen,
     shown: Option<Shown>,
     fade: Option<(Shown, f64)>,
@@ -399,6 +402,7 @@ impl App {
         if load("words").is_some_and(|t| t == "true") {
             app.switch_words(true);
         }
+        library::NO_VIDEO.store(load("video").is_some_and(|t| t == "false"), Relaxed);
         app.map.on = load("map").is_some_and(|t| t == "true");
         app.day_hidden = load("day_hidden").unwrap_or_default();
         app.known = app.store.as_deref().map(timeline::load).unwrap_or_default();
@@ -494,6 +498,7 @@ impl App {
             sketch: None,
             edit: None,
             cutout: None,
+            scans: None,
             pen: Default::default(),
             shown: None,
             fade: None,
@@ -806,7 +811,18 @@ impl App {
         self.view(false);
     }
 
+    fn play(&mut self, path: &Path) {
+        if let Err(e) = files::open(&path.to_string_lossy()) {
+            self.say(Err(tf!("Видео не открылось: {}", e.message())));
+        }
+    }
+
     fn view(&mut self, on: bool) {
+        if on && !self.viewing && self.show.is_none() {
+            if let Some(path) = self.selected_path().filter(|p| library::is_video(p)) {
+                return self.play(&path);
+            }
+        }
         self.viewing = on;
         if on {
             self.drop_group();
@@ -959,7 +975,13 @@ impl App {
             0
         };
         if step > 0 {
-            self.selected = (self.selected + step) % count;
+            let list = self.list();
+            for _ in 0..count {
+                self.selected = (self.selected + step) % count;
+                if !self.has_video(&[list[self.selected]]) {
+                    break;
+                }
+            }
             show.since = None;
             self.view(true);
             ctx.request_repaint();
@@ -1089,6 +1111,14 @@ impl App {
                         self.pick_folder(tr("Папка с фото"), ui.ctx());
                     }
                 });
+                line(ui);
+                let mut on = !library::NO_VIDEO.load(Relaxed);
+                setting(ui, tr("Показывать видео"), tr("Вместе с фото. Открывается в проигрывателе Windows"), &mut |ui| {
+                    look::switch(ui, &mut on, tr("Показывать видео"));
+                });
+                if on == library::NO_VIDEO.swap(!on, Relaxed) {
+                    self.rescan(ctx);
+                }
                 line(ui);
                 let bad = self.backup.as_ref().is_some_and(|to| safety::overlap(&self.root, to));
                 let about = match &self.backup {
@@ -1346,7 +1376,7 @@ impl App {
             }
             Some(None) => {
                 painter.rect_filled(area, ROUND, look::card());
-                let text = if area.width() < 88.0 || files::addons(&path).is_empty() { tr("Не читается") } else { tr("Нужно дополнение Windows") };
+                let text = if library::is_video(&path) { "" } else if area.width() < 88.0 || files::addons(&path).is_empty() { tr("Не читается") } else { tr("Нужно дополнение Windows") };
                 let mut job = epaint::text::LayoutJob::simple(text.to_owned(), FontId::proportional(12.0), look::muted(), area.width() - 8.0);
                 job.halign = Align::Center;
                 let text = painter.layout_job(job);
@@ -1355,6 +1385,10 @@ impl App {
             None => {
                 painter.rect_filled(area, ROUND, look::card());
             }
+        }
+        if library::is_video(&path) {
+            painter.circle_filled(place.center(), 18.0, Color32::from_black_alpha(150));
+            painter.text(place.center() + vec2(1.0, 0.0), Align2::CENTER_CENTER, icon::PLAY, look::icons(15.0), Color32::WHITE);
         }
         if chosen {
             painter.rect_stroke(place.shrink(3.0), ROUND - 3.0, Stroke::new(1.5_f32, look::page()), StrokeKind::Inside);
@@ -1792,14 +1826,15 @@ impl App {
             let margin = if self.show.is_some() { 0.0 } else { 16.0 };
             let base = fit(size, area.shrink(margin), limit);
             let actual = (size.x / ppp / base.width()).max(1.0);
-            let goal = (response.double_clicked() && screen.is_some()).then(|| if self.zoom > 1.0 { 1.0 } else { actual });
+            let video = library::is_video(&path);
+            let goal = (response.double_clicked() && screen.is_some() && !video).then(|| if self.zoom > 1.0 { 1.0 } else { actual });
             let rect = self.pan_zoom(ui, &response, area, base, goal, response.drag_delta() + vec2(ui.input(|i| i.smooth_scroll_delta.x), 0.0));
             let shown = rect.size();
             let mut loading = false;
-            if screen.is_some() {
+            if screen.is_some() && !video {
                 (image, loading) = self.sharpest(&path, image, shown * ppp);
             }
-            let next = Shown { path, texture: image.texture, rect, turns };
+            let next = Shown { path: path.clone(), texture: image.texture, rect, turns };
             self.blend(ui, next);
             if self.zoom > 1.0 && screen.is_some() {
                 let percent = (shown.x * ppp / size.x * 100.0).round();
@@ -1822,6 +1857,16 @@ impl App {
         }
         for p in &around {
             self.images.get(p, Size::Screen);
+        }
+        if library::is_video(&path) && self.show.is_none() {
+            let circle = Rect::from_center_size(area.center(), Vec2::splat(88.0));
+            let play = ui.interact(circle, ui.id().with("play"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            play.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tr("Смотреть видео")));
+            ui.painter().circle_filled(circle.center(), 40.0, Color32::from_black_alpha(if play.hovered() { 210 } else { 160 }));
+            ui.painter().text(circle.center() + vec2(3.0, 0.0), Align2::CENTER_CENTER, icon::PLAY, look::icons(32.0), Color32::WHITE);
+            if play.on_hover_text(tr("Откроется в проигрывателе Windows")).clicked() || response.double_clicked() {
+                self.play(&path);
+            }
         }
     }
 
@@ -2003,7 +2048,7 @@ fn fit(size: Vec2, area: Rect, limit: f32) -> Rect {
 
 impl App {
     fn frame(&mut self, ctx: &Context) {
-        let on_photo = self.viewing || self.compare.is_some() || self.sketch.is_some() || self.edit.is_some() || self.cutout.is_some();
+        let on_photo = self.viewing || self.compare.is_some() || self.sketch.is_some() || self.edit.is_some() || self.cutout.is_some() || self.scans.is_some();
         let light = !on_photo && match self.theme { 0 => files::windows_light(), n => n == 2 };
         if self.light != Some(light) {
             self.light = Some(light);
@@ -2043,7 +2088,7 @@ impl App {
         }
         self.refresh_timeline(ctx);
         self.run_twins(ctx);
-        if self.run_show(ctx) || self.run_compare(ctx) || self.run_sketch(ctx) || self.run_edit(ctx) || self.run_cutout(ctx) {
+        if self.run_show(ctx) || self.run_compare(ctx) || self.run_sketch(ctx) || self.run_edit(ctx) || self.run_cutout(ctx) || self.run_scans(ctx) {
             return;
         }
 
@@ -2073,7 +2118,7 @@ impl App {
             let bar = frame.inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 });
             TopBottomPanel::top("photo bar").exact_height(48.0).frame(bar).show_separator_line(false).show(ctx, |ui| self.photo_bar(ui, &list));
             let list = self.list();
-            if list.is_empty() || !self.viewing || self.sketch.is_some() || self.edit.is_some() || self.cutout.is_some() {
+            if list.is_empty() || !self.viewing || self.sketch.is_some() || self.edit.is_some() || self.cutout.is_some() || self.scans.is_some() {
                 return ctx.request_repaint();
             }
             self.selected = self.selected.min(list.len() - 1);
@@ -2178,6 +2223,7 @@ impl eframe::App for App {
         storage.set_string("advanced", self.pen.advanced.to_string());
         storage.set_string("lang", lang::LANGS[lang::now()].0.to_owned());
         storage.set_string("words", self.words.on.to_string());
+        storage.set_string("video", (!library::NO_VIDEO.load(Relaxed)).to_string());
         storage.set_string("map", self.map.on.to_string());
         storage.set_string("day_hidden", self.day_hidden.clone());
         storage.set_string("backup", self.backup.as_ref().map_or(String::new(), |p| p.to_string_lossy().into_owned()));
@@ -3101,6 +3147,61 @@ mod tests {
         }
         let saved = image::full(&app.selected_path().unwrap(), 0, None).unwrap();
         assert_eq!((saved[(150, 100)], saved[(20, 20)]), (Color32::from_rgb(53, 48, 58), photo[(20, 20)]));
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
+    fn splits_a_scan() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("scan", &["лист.jpg"], &ctx);
+        let photos = [(pos2(300.0, 260.0), vec2(400.0, 280.0), 4.0), (pos2(800.0, 280.0), vec2(300.0, 420.0), -7.0)];
+        let sheet = scans::sheet_of([1100, 600], Color32::from_rgb(250, 249, 246), &photos);
+        let bytes = image::encode(&sheet, true, &dir.join("лист.jpg")).unwrap();
+        overwrite(&dir.join("лист.jpg"), &bytes);
+        app.start_scans((0, 0), &ctx);
+        for _ in 0..1000 {
+            if labels(&mut app, &ctx, 1.0).iter().any(|l| l == "Сохранить фото: 2") {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        press(&mut app, &ctx, 2.0, "Сохранить фото: 2");
+        for _ in 0..1000 {
+            step(&mut app, &ctx, 3.0, vec![]);
+            if app.scans.is_none() {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.scans.is_none() && app.error.is_none() && app.folders[0].photos.len() == 3);
+        let first = image::full(&dir.join("лист (фото).jpg"), 0, None).unwrap().size;
+        let second = image::full(&dir.join("лист (фото 2).jpg"), 0, None).unwrap().size;
+        assert!(first[0].abs_diff(396) < 10 && first[1].abs_diff(276) < 10 && second[0].abs_diff(296) < 10 && second[1].abs_diff(416) < 10, "{first:?} {second:?}");
+        assert_eq!(std::fs::read(dir.join("лист.jpg")).unwrap(), bytes);
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
+    fn video_stays_video() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("video", &["1.jpg", "2.mp4", "3.jpg"], &ctx);
+        assert_eq!(app.folders[0].photos.len(), 3);
+        app.active = true;
+        app.selected = 1;
+        app.start_edit((0, 1), &ctx);
+        assert!(app.edit.is_none() && app.error.take().is_some());
+        press(&mut app, &ctx, 1.0, "Ещё");
+        let menu = labels(&mut app, &ctx, 1.5);
+        assert!(menu.iter().any(|l| l == "Переименовать") && !menu.iter().any(|l| l == "Печать" || l == "Убрать фон" || l == "Править"), "{menu:?}");
+        step(&mut app, &ctx, 2.0, key(Key::Escape, Modifiers::NONE));
+        app.selected = 0;
+        app.start_show(&ctx);
+        step(&mut app, &ctx, 2.5, vec![]);
+        step(&mut app, &ctx, 3.0, key(Key::ArrowRight, Modifiers::NONE));
+        assert_eq!(app.selected, 2);
+        files::keep_awake(false);
         drop(app);
         clean_up(&dir);
     }

@@ -400,7 +400,7 @@ impl App {
     }
 
     pub fn start_check(&mut self, ctx: &Context) {
-        let paths: Vec<_> = self.folders.iter().flat_map(|f| &f.photos).map(|p| p.path.clone()).filter(|p| !crate::ora::is_ora(p)).collect();
+        let paths: Vec<_> = self.folders.iter().flat_map(|f| &f.photos).map(|p| p.path.clone()).filter(|p| !crate::ora::is_ora(p) && !crate::library::is_video(p)).collect();
         self.start_job(Work::Check, ctx, move |tell| check(&paths, tell));
     }
 

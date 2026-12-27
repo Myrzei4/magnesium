@@ -124,7 +124,22 @@ impl App {
         (done, Ok(()))
     }
 
+    pub fn has_video(&self, group: &[At]) -> bool {
+        group.iter().any(|&(f, p)| library::is_video(&self.folders[f].photos[p].path))
+    }
+
+    pub fn no_video(&mut self, group: &[At]) -> bool {
+        let video = self.has_video(group);
+        if video {
+            self.say(Err(tr("С видео так нельзя, выберите только фото").into()));
+        }
+        video
+    }
+
     pub fn rotate(&mut self, group: &[At], by: u8) {
+        if self.no_video(group) {
+            return;
+        }
         let (marks, result) = self.mark(group, false, |p| (p.turns + by) % 4);
         self.push_undo(Undo::Marks { star: false, marks });
         self.error = result.err().map(|e| tf!("Поворот не сохранён: {}", e));

@@ -390,10 +390,10 @@ impl App {
                 self.toggle_star(group);
             }
         });
-        if icon_button(ui, icon::RIGHT, tr("Повернуть вправо"), "Ctrl+R").clicked() {
+        if !self.has_video(group) && icon_button(ui, icon::RIGHT, tr("Повернуть вправо"), "Ctrl+R").clicked() {
             self.rotate(group, 1);
         }
-        if single {
+        if single && !self.has_video(group) {
             if icon_button(ui, icon::CROP, tr("Править"), tr("E. Обрезка, горизонт, свет и цвет")).clicked() {
                 self.start_edit(first, &ctx);
             }
@@ -432,6 +432,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let Some(&first) = group.first() else { return };
         let single = group.len() == 1;
+        let video = self.has_video(group);
         ui.set_width(268.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         let item = |ui: &mut Ui, glyph, name, hint: &str| row(ui, glyph, name, hint, 0.0, false).clicked().then(|| ui.close()).is_some();
@@ -445,10 +446,10 @@ impl App {
                 if item(ui, icon::OPEN_PHOTO, tr("Открыть"), "Enter") {
                     self.view(true);
                 }
-                if item(ui, icon::CROP, tr("Править"), "E") {
+                if !video && item(ui, icon::CROP, tr("Править"), "E") {
                     self.start_edit(first, &ctx);
                 }
-                if item(ui, icon::DRAW, tr("Рисовать"), "D") {
+                if !video && item(ui, icon::DRAW, tr("Рисовать"), "D") {
                     self.start_sketch(first);
                 }
                 line(ui);
@@ -456,14 +457,16 @@ impl App {
             if item(ui, icon::STAR, tr("Звёздочка"), tr("пробел")) {
                 self.toggle_star(group);
             }
-            if item(ui, icon::RIGHT, tr("Повернуть вправо"), "Ctrl+R") {
+            if !video && item(ui, icon::RIGHT, tr("Повернуть вправо"), "Ctrl+R") {
                 self.rotate(group, 1);
             }
         }
-        if item(ui, icon::LEFT, tr("Повернуть влево"), "Ctrl+Shift+R") {
+        if !video && item(ui, icon::LEFT, tr("Повернуть влево"), "Ctrl+Shift+R") {
             self.rotate(group, 3);
         }
-        line(ui);
+        if full || !video {
+            line(ui);
+        }
         if (full || single) && item(ui, icon::COPY, tr("Копировать"), "Ctrl+C") {
             self.copy(group);
         }
@@ -490,19 +493,22 @@ impl App {
             }
         }
         line(ui);
-        if group.len() == 2 && item(ui, icon::COMPARE, tr("Сравнить"), "C") {
+        if group.len() == 2 && !video && item(ui, icon::COMPARE, tr("Сравнить"), "C") {
             self.start_compare(group);
         }
-        if single && !self.words.copying() && item(ui, icon::TEXT, tr("Скопировать текст со снимка"), "") {
+        if single && !video && !self.words.copying() && item(ui, icon::TEXT, tr("Скопировать текст со снимка"), "") {
             self.copy_words(first, &ctx);
         }
-        if single && item(ui, icon::CUT, tr("Убрать фон"), "") {
+        if single && !video && item(ui, icon::CUT, tr("Убрать фон"), "") {
             self.start_cutout(first, &ctx);
         }
-        if item(ui, icon::SMALLER, tr("Уменьшенная копия"), "") {
+        if single && !video && item(ui, icon::SCANS, tr("Разрезать скан"), "") {
+            self.start_scans(first, &ctx);
+        }
+        if !video && item(ui, icon::SMALLER, tr("Уменьшенная копия"), "") {
             self.ask_small(group);
         }
-        if item(ui, icon::PRINT, tr("Печать"), "Ctrl+P") {
+        if !video && item(ui, icon::PRINT, tr("Печать"), "Ctrl+P") {
             self.print(group, &ctx);
         }
         if single {

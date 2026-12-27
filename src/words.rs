@@ -196,7 +196,7 @@ impl App {
         if self.scan.is_some() {
             return;
         }
-        let unread = |p: &&crate::library::Photo| p.words.is_none() && p.stamp != (0, 0) && !crate::ora::is_ora(&p.path);
+        let unread = |p: &&crate::library::Photo| p.words.is_none() && p.stamp != (0, 0) && !crate::ora::is_ora(&p.path) && !crate::library::is_video(&p.path);
         let jobs: Vec<_> = self.folders.iter().flat_map(|f| &f.photos).filter(unread).map(|p| (p.path.clone(), p.stamp, p.turns)).collect();
         if jobs.is_empty() {
             return;

@@ -120,7 +120,7 @@ fn event(root: &Path, action: FILE_ACTION, name: &Path) -> Option<Event> {
     if name.parent().is_some_and(library::hidden) {
         return None;
     }
-    if library::is_photo(name) || name.file_name().is_some_and(|n| n.eq_ignore_ascii_case(library::INI)) {
+    if library::is_shown(name) || name.file_name().is_some_and(|n| n.eq_ignore_ascii_case(library::INI)) {
         return Some(Event::File(path));
     }
     if library::hidden(name) {

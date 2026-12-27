@@ -26,6 +26,7 @@ struct Tone {
     warmth: f32,
     tint: f32,
     color: f32,
+    levels: [[f32; 3]; 3],
 }
 
 fn to_linear(v: f32) -> f32 {
@@ -40,10 +41,12 @@ impl Tone {
     fn curves(&self) -> [[f32; 256]; 3] {
         let part = |v: f32| v / 100.0;
         let (warmth, tint) = (part(self.warmth) * 0.35, part(self.tint) * 0.25);
-        [warmth, -tint, -warmth].map(|shift| {
+        std::array::from_fn(|c| {
+            let (shift, [low, cut, bend]) = ([warmth, -tint, -warmth][c], self.levels[c]);
             let gain = (part(self.exposure) * 2.0 + shift).exp2();
             std::array::from_fn(|i| {
-                let mut y = to_srgb((to_linear(i as f32 / 255.0) * gain).min(1.0));
+                let x = ((i as f32 / 255.0 - low) / (1.0 - cut - low).max(0.05)).clamp(0.0, 1.0).powf(bend.exp2());
+                let mut y = to_srgb((to_linear(x) * gain).min(1.0));
                 let k = |v: f32| if v > 0.0 { 2.0 } else { 0.9 } * v;
                 y += k(part(self.shadows)) * y * (1.0 - y) * (1.0 - y);
                 y -= k(-part(self.lights)) * y * y * (1.0 - y);
@@ -69,6 +72,21 @@ impl Tone {
                 *p = if a == 255 { Color32::from_rgb(r, g, b) } else { Color32::from_rgba_unmultiplied(r, g, b, a) };
             }
         });
+    }
+
+    fn revive(image: &ColorImage) -> [[f32; 3]; 3] {
+        let ends = [0, 1, 2].map(|c| {
+            let mut counts = [0usize; 256];
+            image.pixels.iter().for_each(|p| counts[p[c] as usize] += 1);
+            let level = |share: f32| {
+                let (mut sum, goal) = (0, (image.pixels.len() as f32 * share) as usize);
+                counts.iter().position(|n| { sum += n; sum > goal }).unwrap_or(255) as f32 / 255.0
+            };
+            let (low, high) = (level(0.004).min(0.45), level(0.996).max(0.55));
+            [low, 1.0 - high, ((level(0.5) - low) / (high - low)).clamp(0.05, 0.95)]
+        });
+        let middle = ends.iter().map(|e| e[2]).sum::<f32>() / 3.0;
+        ends.map(|[low, cut, own]| [low * 0.88, cut * 0.94, (lerp(own..=middle, 0.6).ln() / own.ln()).log2().clamp(-0.6, 0.6)])
     }
 
     fn auto(image: &ColorImage) -> Self {
@@ -240,7 +258,7 @@ impl Change {
     }
 }
 
-fn sample(photo: &ColorImage, at: Vec2) -> Color32 {
+pub fn sample(photo: &ColorImage, at: Vec2) -> Color32 {
     let [w, h] = photo.size;
     let at = at - Vec2::splat(0.5);
     let (left, top) = (at.x.floor(), at.y.floor());
@@ -448,6 +466,9 @@ fn save_copy(path: &Path, turns: u8, size: Vec2, change: &Change) -> Result<Path
 
 impl App {
     pub fn start_edit(&mut self, (f, p): (usize, usize), ctx: &Context) {
+        if self.no_video(&[(f, p)]) {
+            return;
+        }
         let photo = &self.folders[f].photos[p];
         self.edit = Some(Edit::new(photo.path.clone(), photo.turns, ctx));
         (self.error, self.info) = (None, None);
@@ -654,11 +675,23 @@ fn edit_panel(ctx: &Context, edit: &mut Edit) {
                 let auto = ui.add_sized(vec2(ui.available_width(), look::ROW), Button::new(tr("Улучшить")));
                 if auto.on_hover_text(tr("Подобрать свет по снимку. Потом можно поправить ползунками")).clicked() {
                     if let Some(base) = &edit.base {
-                        next.tone = Tone { warmth: next.tone.warmth, tint: next.tone.tint, ..Tone::auto(base) };
+                        let levels = next.tone.levels;
+                        let mut seen = (**base).clone();
+                        Tone { levels, ..Tone::default() }.apply(&mut seen);
+                        next.tone = Tone { warmth: next.tone.warmth, tint: next.tone.tint, levels, ..Tone::auto(&seen) };
+                    }
+                }
+                let on = next.tone.levels != Tone::default().levels;
+                let text = RichText::new(tr("Вернуть цвета")).color(look::ink());
+                let button = Button::selectable(on, text).frame_when_inactive(true).fill(if on { look::accent().gamma_multiply(0.3) } else { look::raised() });
+                let hint = tr("Для выцветших и пожелтевших снимков. Второй щелчок вернёт как было");
+                if ui.add_sized(vec2(ui.available_width(), look::ROW), button).on_hover_text(hint).clicked() {
+                    if let Some(base) = &edit.base {
+                        next.tone.levels = if on { Tone::default().levels } else { Tone::revive(base) };
                     }
                 }
                 let text = RichText::new(tr("Красные глаза")).color(look::ink());
-                let button = Button::selectable(edit.eyeing, text).fill(if edit.eyeing { look::accent().gamma_multiply(0.3) } else { look::raised() });
+                let button = Button::selectable(edit.eyeing, text).frame_when_inactive(true).fill(if edit.eyeing { look::accent().gamma_multiply(0.3) } else { look::raised() });
                 if ui.add_sized(vec2(ui.available_width(), look::ROW), button).clicked() {
                     edit.eyeing = !edit.eyeing;
                 }
@@ -956,6 +989,16 @@ mod tests {
         let snow = ColorImage::new([256, 1], (0..=255).map(|i| Color32::from_gray(170 + i / 6)).collect());
         assert!(Tone::auto(&snow).exposure < 10.0, "светлое не пересвечивается");
         let _ = Tone::auto(&ColorImage::filled([4, 4], Color32::BLACK)).curves();
+        let fresh: Vec<Color32> = (0..4096).map(|i| Color32::from_rgb((i * 7 % 256) as u8, (i * 13 % 256) as u8, (i * 29 % 256) as u8)).collect();
+        let fade = |p: &Color32| Color32::from_rgb((90.0 + p.r() as f32 * 0.6) as u8, (70.0 + p.g() as f32 * 0.5) as u8, (40.0 + p.b() as f32 * 0.4) as u8);
+        let mut old = ColorImage::new([64, 64], fresh.iter().map(fade).collect());
+        Tone { levels: Tone::revive(&old), ..d }.apply(&mut old);
+        let apart = |a: &Color32, b: &Color32| (0..3).map(|c| (a[c] as i32 - b[c] as i32).abs()).max().unwrap();
+        assert!(old.pixels.iter().zip(&fresh).all(|(a, b)| apart(a, b) < 30));
+        for flat in [Color32::BLACK, Color32::WHITE, Color32::GRAY] {
+            let mut one = ColorImage::filled([8, 8], flat);
+            Tone { levels: Tone::revive(&one), ..d }.apply(&mut one);
+        }
     }
 
     #[test]

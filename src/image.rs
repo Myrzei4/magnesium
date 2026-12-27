@@ -7,6 +7,7 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, FILETIME, GENERIC_READ, HWND, RECT, SIZE, SYSTEMTIME},
         Graphics::{Gdi::*, Imaging::*},
+        Storage::EnhancedStorage::{PKEY_Media_DateEncoded, PKEY_Media_Duration, PKEY_Video_FrameHeight, PKEY_Video_FrameWidth},
         System::{
             Com::{
                 StructuredStorage::{InitPropVariantFromStringVector, PROPBAG2, PROPVARIANT},
@@ -380,9 +381,41 @@ pub fn text_mask(text: &str, size: f32) -> Option<(usize, usize, Vec<u8>)> {
     }
 }
 
+struct Film {
+    date: Option<String>,
+    size: [u32; 2],
+    length: u64,
+}
+
+fn film(path: &Path) -> Option<Film> {
+    if !crate::library::is_video(path) || crate::files::in_cloud(path) {
+        return None;
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+        let date = item.GetFileTime(&PKEY_Media_DateEncoded).ok().map(|t| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64);
+        let side = |key| item.GetUInt32(key).unwrap_or(0);
+        Some(Film {
+            date: date.and_then(local_time).filter(|d| &d[..4] > "1980"),
+            size: [side(&PKEY_Video_FrameWidth), side(&PKEY_Video_FrameHeight)],
+            length: item.GetUInt64(&PKEY_Media_Duration).unwrap_or(0) / 10_000_000,
+        })
+    }
+}
+
 pub fn details(path: &Path) -> Vec<(&'static str, String)> {
     let mut out = vec![];
     let file = std::fs::metadata(path);
+    if let Some(film) = film(path) {
+        if film.length > 0 {
+            let (h, m, s) = (film.length / 3600, film.length / 60 % 60, film.length % 60);
+            out.push((tr("Длительность"), if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }));
+        }
+        if film.size[0] > 0 {
+            out.push((tr("Размер"), format!("{} × {}", film.size[0], film.size[1])));
+        }
+    }
     if !file.as_ref().is_ok_and(crate::files::cloud_only) {
         if let Ok(decoder) = Decoder::new() {
             let _ = unsafe { decoder.shot(path, &mut out) };
@@ -479,6 +512,10 @@ unsafe fn gear(reader: &IWICMetadataQueryReader) -> (Option<String>, Option<Stri
 }
 
 pub fn inside(decoder: Option<&Decoder>, path: &Path) -> Inside {
+    if let Some(film) = film(path) {
+        let date = film.date.map(|text| Date { text, taken: true }).unwrap_or_else(|| date(None, path));
+        return Inside { date: Some(date), size: film.size, ..Default::default() };
+    }
     let date = Some(date(decoder, path));
     let Some(decoder) = decoder.filter(|_| !crate::files::in_cloud(path)) else { return Inside { date, ..Default::default() } };
     let read = || unsafe {
@@ -577,6 +614,9 @@ fn exif_date(text: &str) -> Option<String> {
 
 pub fn date(decoder: Option<&Decoder>, path: &Path) -> Date {
     use std::os::windows::fs::MetadataExt;
+    if let Some(text) = film(path).and_then(|f| f.date) {
+        return Date { text, taken: true };
+    }
     if let Some(text) = decoder.filter(|_| !crate::files::in_cloud(path)).and_then(|d| d.taken(path)) {
         return Date { text, taken: true };
     }

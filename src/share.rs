@@ -73,7 +73,7 @@ impl App {
     }
 
     pub fn ask_small(&mut self, group: &[(usize, usize)]) {
-        if self.packing.is_none() {
+        if self.packing.is_none() && !self.no_video(group) {
             self.small = Some(group.iter().map(|&(f, p)| (self.path((f, p)), self.folders[f].photos[p].turns)).collect());
         }
     }
@@ -132,6 +132,9 @@ impl App {
     }
 
     pub fn print(&mut self, group: &[(usize, usize)], ctx: &Context) {
+        if self.no_video(group) {
+            return;
+        }
         let paths: Vec<_> = group.iter().map(|&at| self.path(at)).collect();
         let (tx, ctx) = (self.printed.0.clone(), ctx.clone());
         thread::spawn(move || {

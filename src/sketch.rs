@@ -1138,6 +1138,9 @@ impl App {
     }
 
     pub fn start_sketch(&mut self, (f, p): (usize, usize)) {
+        if self.no_video(&[(f, p)]) {
+            return;
+        }
         let photo = &self.folders[f].photos[p];
         self.sketch = Some(Sketch::new(photo.path.clone(), photo.turns));
         (self.error, self.info) = (None, None);

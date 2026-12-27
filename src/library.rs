@@ -16,6 +16,9 @@ pub const EXTENSIONS: &[&str] = &[
     "avif", "jxl", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "ora",
 ];
 
+const VIDEO: [&str; 10] = ["mp4", "mov", "m4v", "avi", "mts", "m2ts", "3gp", "mpg", "mpeg", "mkv"];
+pub static NO_VIDEO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Date {
     pub text: String,
@@ -391,6 +394,14 @@ pub fn scan(dir: &Path, deep: bool, found: &mut dyn FnMut(Folder) -> bool) -> bo
     (folder.photos.is_empty() || found(folder)) && (!deep || dirs.iter().all(|d| scan(d, deep, found)))
 }
 
+pub fn is_video(path: &Path) -> bool {
+    path.extension().is_some_and(|e| VIDEO.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+pub fn is_shown(path: &Path) -> bool {
+    is_photo(path) || is_video(path) && !NO_VIDEO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn is_photo(path: &Path) -> bool {
     path.extension().is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
@@ -413,7 +424,7 @@ pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
         }
         if kind.is_dir() {
             dirs.push(path);
-        } else if is_photo(&path) {
+        } else if is_shown(&path) {
             let stamp = entry.metadata().ok().filter(|m| !crate::files::cloud_only(m)).map(|m| (m.last_write_time(), m.file_size()));
             stamps.insert(path.clone(), stamp.unwrap_or_default());
             files.push(path);

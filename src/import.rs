@@ -32,8 +32,6 @@ use windows::{
     },
 };
 
-const VIDEO: [&str; 10] = ["mp4", "mov", "m4v", "avi", "mts", "m2ts", "3gp", "mpg", "mpeg", "mkv"];
-
 #[derive(Clone, PartialEq)]
 pub struct Source {
     pub id: String,
@@ -84,7 +82,7 @@ impl Dialog {
 
 fn is_media(name: &str) -> bool {
     let path = Path::new(name);
-    !name.starts_with('.') && (library::is_photo(path) || path.extension().is_some_and(|e| VIDEO.iter().any(|v| e.eq_ignore_ascii_case(v))))
+    !name.starts_with('.') && (library::is_photo(path) || library::is_video(path))
 }
 
 pub fn sources(root: &Path) -> Vec<Source> {
