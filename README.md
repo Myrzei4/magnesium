@@ -31,7 +31,7 @@ The interface is available in English, Russian, Ukrainian, Belarusian and Polish
 
 The program has no paid code-signing certificate, so Windows may say "Windows protected your PC". If you downloaded the file from this page, click "More info", then "Run anyway".
 
-The archive includes a detailed guide in Russian.
+The archive includes a detailed guide in English and Russian.
 
 ## Your photos and the internet
 
