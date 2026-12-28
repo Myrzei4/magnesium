@@ -29,6 +29,7 @@ mod tags;
 mod timeline;
 mod twins;
 mod update;
+mod clip;
 mod video;
 mod watch;
 
@@ -259,6 +260,8 @@ enum Offer {
     Import(import::Source),
     Damaged,
     Player(PathBuf),
+    Cloud(PathBuf),
+    Hidden(PathBuf),
 }
 
 struct App {
@@ -293,7 +296,7 @@ struct App {
     backup_pick: bool,
     backup_done: Option<(PathBuf, String)>,
     watching: bool,
-    watch: Option<watch::Watch>,
+    watch: Vec<watch::Watch>,
     picked: HashSet<PathBuf>,
     anchor: Option<PathBuf>,
     active: bool,
@@ -320,6 +323,7 @@ struct App {
     day_hidden: String,
     update: update::Update,
     player: Option<video::Player>,
+    films: video::Films,
     motion: Option<formats::Motion>,
     play_now: bool,
     volume: f32,
@@ -329,6 +333,9 @@ struct App {
     selected: usize,
     pending: Option<PathBuf>,
     alone: bool,
+    reach: library::Reach,
+    visiting: bool,
+    track: bool,
     viewing: bool,
     zoom: f32,
     pan: Vec2,
@@ -391,6 +398,7 @@ impl App {
         let load = |key| cc.storage.and_then(|s| s.get_string(key));
         let arg = std::env::args_os().nth(1).map(PathBuf::from).and_then(|p| std::path::absolute(p).ok());
         let pending = arg.clone().filter(|p| p.is_file());
+        let visiting = arg.as_ref().is_some_and(|p| p.is_dir());
         let root = match &pending {
             Some(file) => file.parent().map(Path::to_owned),
             None => arg.or_else(|| load("root").map(PathBuf::from)),
@@ -400,8 +408,10 @@ impl App {
         let mut app = Self::new(&cc.egui_ctx, root, pending, tile.clamp(96.0, 256.0));
         app.last_window = load("window");
         app.watching = true;
+        app.visiting = visiting;
+        app.reach.hidden = load("hidden").iter().flat_map(|t| t.lines()).map(PathBuf::from).collect();
+        app.reach.whole = !app.alone && !visiting && load("whole").map_or_else(|| load("root").is_none_or(|r| image::pictures_dir().is_none_or(|p| p == Path::new(&r))), |t| t == "true");
         device::start(&cc.egui_ctx);
-        app.watch(&cc.egui_ctx);
         app.backup = load("backup").filter(|t| !t.is_empty()).map(PathBuf::from);
         app.backup_done = load("backup_done").and_then(|t| t.split_once('\t').map(|(date, root)| (PathBuf::from(root), date.to_owned())));
         let _ = std::env::set_current_dir(std::env::temp_dir());
@@ -418,13 +428,20 @@ impl App {
             app.switch_words(true);
         }
         library::NO_VIDEO.store(load("video").is_some_and(|t| t == "false"), Relaxed);
+        library::NO_CLOUD.store(load("cloud").is_some_and(|t| t == "false"), Relaxed);
         app.map.on = load("map").is_some_and(|t| t == "true");
         app.day_hidden = load("day_hidden").unwrap_or_default();
         app.volume = load("volume").and_then(|t| t.parse().ok()).unwrap_or(0.8_f32).clamp(0.0, 1.0);
+        app.films.strip = load("frames").is_none_or(|t| t == "true");
         app.mute = load("mute").is_some_and(|t| t == "true");
         app.update.on = load("updates").and_then(|t| t.parse().ok());
         app.update.day = load("update_day").unwrap_or_default();
         app.known = app.store.as_deref().map(timeline::load).unwrap_or_default();
+        if app.reach.whole {
+            app.rescan(&cc.egui_ctx);
+        } else {
+            app.watch(&cc.egui_ctx);
+        }
         app
     }
 
@@ -462,7 +479,7 @@ impl App {
             backup_pick: false,
             backup_done: None,
             watching: false,
-            watch: None,
+            watch: vec![],
             picked: HashSet::new(),
             anchor: None,
             active: false,
@@ -489,6 +506,7 @@ impl App {
             day_hidden: String::new(),
             update: update::Update { on: Some(false), ..Default::default() },
             player: None,
+            films: video::Films::new(true),
             motion: None,
             play_now: false,
             volume: 0.8,
@@ -497,6 +515,9 @@ impl App {
             tag: String::new(),
             selected: 0,
             alone: pending.is_some(),
+            reach: Default::default(),
+            visiting: false,
+            track: false,
             pending,
             viewing: false,
             zoom: 1.0,
@@ -534,6 +555,14 @@ impl App {
         app
     }
 
+    fn places(&self) -> Vec<PathBuf> {
+        let mut all = if self.reach.whole { library::drives() } else { vec![] };
+        if !all.iter().any(|d| self.root.starts_with(d)) {
+            all.insert(0, self.root.clone());
+        }
+        all
+    }
+
     fn rescan(&mut self, ctx: &Context) {
         // Раньше обхода: изменения во время него не потеряются.
         self.watch(ctx);
@@ -549,7 +578,7 @@ impl App {
         self.images.cache.clear();
         self.monitor = None;
         if !matches!(self.place, Place::Timeline | Place::Twins | Place::Album(_)) {
-            self.place = Place::Folder(0);
+            self.place = if self.reach.whole { Place::Timeline } else { Place::Folder(0) };
         }
         self.albums.clear();
         self.forget_twins();
@@ -559,12 +588,21 @@ impl App {
         self.info = None;
         let (tx, rx) = mpsc::channel();
         self.scan = Some(rx);
-        let (root, deep, ctx) = (self.root.clone(), !self.alone, ctx.clone());
+        let (mut places, deep, reach, ctx) = (self.places(), !self.alone, self.reach.clone(), ctx.clone());
+        if reach.whole {
+            places.splice(0..0, [self.root.clone(), library::profile()]);
+        }
         thread::spawn(move || {
-            library::scan(&root, deep, &mut |f| {
-                ctx.request_repaint();
-                tx.send(f).is_ok()
-            });
+            for (i, place) in places.iter().enumerate() {
+                let inside = places[..i].iter().any(|p| place.starts_with(p));
+                let sent = inside || library::scan(place, deep, &reach, &places[..i], &mut |f| {
+                    ctx.request_repaint();
+                    tx.send(f).is_ok()
+                });
+                if !sent {
+                    break;
+                }
+            }
             drop(tx);
             ctx.request_repaint();
         });
@@ -731,12 +769,12 @@ impl App {
 
     fn list(&self) -> Vec<(usize, usize)> {
         let all = |f: usize| (0..self.folders[f].photos.len()).map(move |p| (f, p));
-        let terms = library::terms(&self.query);
+        let (terms, home) = (library::terms(&self.query), library::profile());
         let mut list: Vec<_> = match self.place {
             _ if !terms.is_empty() => (0..self.folders.len())
                 .flat_map(|f| {
                     let folder = &self.folders[f];
-                    let place = folder.path.strip_prefix(self.root.parent().unwrap_or(&self.root)).unwrap_or(&folder.path);
+                    let place = if self.reach.whole { folder.path.strip_prefix(&home) } else { folder.path.strip_prefix(self.root.parent().unwrap_or(&self.root)) }.unwrap_or(&folder.path);
                     let place = place.to_string_lossy().to_lowercase();
                     let rest: Vec<_> = terms.iter().filter(|t| !place.contains(&t.text)).collect();
                     all(f).filter(move |&(_, p)| rest.iter().all(|t| t.fits(&folder.photos[p])))
@@ -815,8 +853,8 @@ impl App {
     fn save_dates(&mut self) {
         let Some(store) = self.store.clone().filter(|_| self.unsaved && !self.folders.is_empty()) else { return };
         if self.scan.is_none() {
-            let root = &self.root;
-            self.known.retain(|path, _| !path.starts_with(root));
+            let places = self.places();
+            self.known.retain(|path, _| !places.iter().any(|root| path.starts_with(root)));
         }
         self.remember();
         self.unsaved = timeline::save(&store, &self.known).is_err();
@@ -1129,6 +1167,27 @@ impl App {
                     self.theme = look::choice(ui, tr("Тема"), self.theme, THEMES.iter().map(|t| tr(t))).unwrap_or(self.theme);
                 });
                 line(ui);
+                let mut whole = self.reach.whole;
+                setting(ui, tr("Фото со всего компьютера"), tr("Все постоянные диски, кроме Windows, программ и мелких картинок"), &mut |ui| look::switch(ui, &mut whole, tr("Фото со всего компьютера")));
+                if whole != self.reach.whole {
+                    (self.reach.whole, self.alone, self.visiting) = (whole, false, false);
+                    self.rescan(ctx);
+                }
+                line(ui);
+                if !self.reach.hidden.is_empty() {
+                    let (mut all, mut one) = (false, None);
+                    setting(ui, &tf!("Скрыто папок: {}", self.reach.hidden.len()), tr("Щелчок по папке вернёт её в список"), &mut |ui| all = ui.add(Button::new(tr("Вернуть все")).min_size(vec2(0.0, look::ROW))).clicked());
+                    for dir in &self.reach.hidden {
+                        if look::row(ui, icon::HIDDEN, &file_name(dir), "", 0.0, false).on_hover_text(dir.to_string_lossy()).clicked() {
+                            one = Some(vec![dir.clone()]);
+                        }
+                    }
+                    ui.add_space(12.0);
+                    for dir in one.or_else(|| all.then(|| self.reach.hidden.clone())).unwrap_or_default() {
+                        self.unhide_folder(&dir, ctx);
+                    }
+                    line(ui);
+                }
                 setting(ui, tr("Папка с фото"), &self.root.display().to_string(), &mut |ui| {
                     if ui.add_enabled(self.picker.is_none(), Button::new(tr("Изменить")).min_size(vec2(0.0, look::ROW))).clicked() {
                         self.pick_folder(tr("Папка с фото"), ui.ctx());
@@ -1177,6 +1236,14 @@ impl App {
                         self.start_check(ui.ctx());
                     }
                 });
+                line(ui);
+                let mut on = !library::NO_CLOUD.load(Relaxed);
+                setting(ui, tr("Показывать файлы из облака"), tr("Те, что ещё не скачаны на компьютер. Открытый файл скачивается сам, если облако запущено"), &mut |ui| {
+                    look::switch(ui, &mut on, tr("Показывать файлы из облака"));
+                });
+                if on == library::NO_CLOUD.swap(!on, Relaxed) {
+                    self.rescan(ctx);
+                }
                 line(ui);
                 let mut on = self.words.on;
                 setting(ui, tr("Поиск по тексту на снимках"), tr("Чеки, документы, вывески. Magnesium понемногу прочитает все фото средствами Windows, без интернета"), &mut |ui| {
@@ -1464,7 +1531,7 @@ impl App {
             painter.rect_filled(plate, 4.0, Color32::from_black_alpha(170));
             painter.galley(plate.min + vec2(6.0, 2.0), text, Color32::WHITE);
         }
-        let name = if twin.is_some() { path.to_string_lossy().into_owned() } else { name };
+        let name = if twin.is_some() || !self.at_home(at.0) { path.to_string_lossy().into_owned() } else { name };
         let out = (response.clicked(), response.double_clicked(), star.clicked(), check.is_some_and(|c| c.clicked()));
         if response.secondary_clicked() && !self.viewing && !self.picked.contains(&path) {
             self.drop_group();
@@ -1569,7 +1636,7 @@ impl App {
         if ui.rect_contains_pointer(place) {
             self.tile = (self.tile * ui.input(|i| i.zoom_delta())).clamp(96.0, 256.0);
         }
-        let mut action = None;
+        let (mut action, mut month) = (None, None);
         let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
         let out = area.show_viewport(&mut ui, |ui, view| {
             ui.set_width(ui.available_width());
@@ -1607,10 +1674,30 @@ impl App {
                 painter.rect_filled(rect.with_min_y(rect.top() - 8.0), 0.0, look::page());
                 let title = painter.text(rect.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, self.month_name(section), look::strong(16.0), look::ink());
                 let count = tf!("{} фото", layout.photos(section).len());
-                painter.text(title.right_center() + vec2(10.0, 1.0), Align2::LEFT_CENTER, count, FontId::proportional(12.0), look::muted());
+                let count = painter.text(title.right_center() + vec2(10.0, 1.0), Align2::LEFT_CENTER, count, FontId::proportional(12.0), look::muted());
+                if months {
+                    let all = list[layout.photos(section)].iter().all(|&(f, p)| self.picked.contains(&self.folders[f].photos[p].path));
+                    let title = ui.interact(rect.with_max_x(count.right() + 40.0), ui.id().with(("month", section)), Sense::click());
+                    title.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, all, tf!("Выбрать всё: {}", self.month_name(section))));
+                    let center = pos2(count.right() + 22.0, rect.center().y);
+                    if all {
+                        ui.painter().circle_filled(center, 9.0, look::accent());
+                    } else if title.hovered() || title.has_focus() {
+                        ui.painter().circle_stroke(center, 9.0, Stroke::new(1.5_f32, look::secondary()));
+                    }
+                    if all || title.hovered() || title.has_focus() {
+                        ui.painter().text(center, Align2::CENTER_CENTER, icon::CHECK, look::icons(10.0), if all { look::page() } else { look::secondary() });
+                    }
+                    if title.on_hover_text(if all { tr("Снять выбор") } else { tr("Выбрать весь месяц") }).clicked() {
+                        month = Some(section);
+                    }
+                }
             }
         });
         self.grid = (out.state.offset.y, out.inner_rect.height());
+        if let Some(section) = month {
+            self.toggle_many(&list[layout.photos(section)]);
+        }
         if let Some((i, (_, double, star, check))) = action {
             let keys = ui.input(|i| i.modifiers);
             if star {
@@ -1834,6 +1921,28 @@ impl App {
         }
     }
 
+    fn start_cloud(&mut self, app: &Path) {
+        if let Err(e) = files::open(&app.to_string_lossy()) {
+            self.say(Err(tf!("OneDrive не запустился: {}", e.message())));
+        }
+    }
+
+    fn cloudy(&mut self, ui: &mut Ui, path: &Path, area: Rect) {
+        let place = Rect::from_center_size(area.center(), vec2(area.width().min(440.0), 160.0));
+        ui.scope_builder(UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Center)), |ui| {
+            ui.add(Label::new(formats::why(path)).wrap());
+            ui.add_space(8.0);
+            if let Some(app) = files::cloud_app(path) {
+                if ui.add(Button::new(tr("Запустить OneDrive")).min_size(vec2(200.0, look::ROW))).clicked() {
+                    self.start_cloud(&app);
+                }
+            }
+            if ui.add(Button::new(tr("Проверить снова")).frame(false)).clicked() {
+                self.images.cache.retain(|_, c| c.texture.is_some());
+            }
+        });
+    }
+
     fn addons(&mut self, ui: &mut Ui, path: &Path, area: Rect) {
         let place = Rect::from_center_size(area.center(), vec2(area.width().min(440.0), 200.0));
         ui.scope_builder(UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Center)), |ui| {
@@ -1919,8 +2028,14 @@ impl App {
             if screen.is_some() && self.show.is_none() && !files::addons(&path).is_empty() {
                 return self.addons(ui, &path, area);
             }
+            let video = library::is_video(&path);
+            if screen.is_some() && self.show.is_none() && !video && files::in_cloud(&path) {
+                return self.cloudy(ui, &path, area);
+            }
             let text = if screen.is_some() { formats::why(&path) } else { tr("Загрузка…") };
-            ui.painter().text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::GRAY);
+            if !video {
+                ui.painter().text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::GRAY);
+            }
         }
         for p in around.iter().filter(|p| !files::in_cloud(p)) {
             self.images.get(p, Size::Screen);
@@ -2146,7 +2261,7 @@ impl App {
                     self.start_packing(group, Some(root), ctx);
                 } else {
                     self.root = root;
-                    self.alone = false;
+                    (self.alone, self.reach.whole, self.visiting) = (false, false, false);
                     self.rescan(ctx);
                 }
             }
@@ -2287,7 +2402,9 @@ impl eframe::App for App {
         } else {
             self.last_window = storage.get_string("window");
         }
-        if !self.alone {
+        if !self.alone && !self.visiting {
+            storage.set_string("whole", self.reach.whole.to_string());
+            storage.set_string("hidden", self.reach.hidden.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"));
             storage.set_string("root", self.root.to_string_lossy().into_owned());
         }
         storage.set_string("tile", self.tile.to_string());
@@ -2299,6 +2416,8 @@ impl eframe::App for App {
         storage.set_string("advanced", self.pen.advanced.to_string());
         storage.set_string("lang", lang::LANGS[lang::now()].0.to_owned());
         storage.set_string("words", self.words.on.to_string());
+        storage.set_string("frames", self.films.strip.to_string());
+        storage.set_string("cloud", (!library::NO_CLOUD.load(Relaxed)).to_string());
         storage.set_string("video", (!library::NO_VIDEO.load(Relaxed)).to_string());
         storage.set_string("map", self.map.on.to_string());
         storage.set_string("day_hidden", self.day_hidden.clone());
@@ -2362,7 +2481,9 @@ mod tests {
         run();
         let out = run();
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
-        let node = nodes.iter().find(|n| n.1.label() == Some(name)).unwrap_or_else(|| panic!("нет кнопки «{name}»"));
+        let seen = |n: &&(accesskit::NodeId, accesskit::Node)| n.1.bounds().is_some_and(|b| b.y1 <= 800.0);
+        let named = || nodes.iter().filter(|n| n.1.label() == Some(name));
+        let node = named().find(seen).or_else(|| named().next()).unwrap_or_else(|| panic!("нет кнопки «{name}»"));
         let b = node.1.bounds().unwrap();
         assert!(b.x0 >= 0.0 && b.x1 <= 1200.0 && b.y1 <= 800.0, "«{name}» за краем окна");
         click(app, ctx, time, pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0));
@@ -3051,7 +3172,7 @@ mod tests {
             step(&mut app, &ctx, 1.0 + i as f64, key(press, keys));
             assert_eq!(names(&app), want, "шаг {i}");
         }
-        assert!(app.picked.is_empty());
+        assert!(app.picked.is_empty(), "{:?}", app.picked);
         let at = |i: usize| pos2(340.0 + i as f32 * 188.0, 150.0);
         let mouse = |app: &mut App, time: f64, pos: Pos2, pressed: bool, modifiers: Modifiers| {
             step(app, &ctx, time, vec![Event::PointerMoved(pos)]);
@@ -3408,6 +3529,72 @@ mod tests {
     }
 
     #[test]
+    fn picks_folders_and_dates() {
+        let ctx = Context::default();
+        let (dir, mut app) = library("pick", &["1.jpg", "a/2.jpg", "a/3.jpg", "a/x/4.jpg", "b/5.jpg"], &ctx);
+        app.show_place(Place::Timeline);
+        for _ in 0..500 {
+            step(&mut app, &ctx, 0.5, vec![]);
+            if app.dates.is_none() && app.folders.iter().flat_map(|f| &f.photos).all(|p| p.date.is_some()) {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let dates = ["2020:05:01", "2020:05:01", "2020:05:02", "2020:05:01", "2019:01:01"];
+        for (photo, date) in app.folders.iter_mut().flat_map(|f| &mut f.photos).zip(dates) {
+            photo.date = Some(Date { text: format!("{date} 10:00:00"), taken: true });
+        }
+        let names = |app: &App| {
+            let mut all: Vec<_> = app.targets(&app.list()).into_iter().map(|at| file_name(&app.path(at))).collect();
+            all.sort();
+            all.join(" ")
+        };
+        app.show_place(Place::Timeline);
+        let month = format!("Выбрать всё: {}", library::month_title("2020:05"));
+        press(&mut app, &ctx, 1.0, &month);
+        assert_eq!(names(&app), "1.jpg 2.jpg 3.jpg 4.jpg");
+        press(&mut app, &ctx, 2.0, &month);
+        assert!(app.picked.is_empty(), "{:?}", app.picked);
+        let at = |app: &App, name: &str| app.list().into_iter().find(|&at| file_name(&app.path(at)) == name).unwrap();
+        app.pick_like(at(&app, "2.jpg"), true);
+        assert_eq!(names(&app), "1.jpg 2.jpg 4.jpg");
+        app.pick_like(at(&app, "2.jpg"), false);
+        assert_eq!(names(&app), "2.jpg 3.jpg");
+        app.pick_like(at(&app, "4.jpg"), false);
+        step(&mut app, &ctx, 2.5, vec![]);
+        assert_eq!(names(&app), "4.jpg");
+
+        app.go_home(at(&app, "4.jpg"));
+        assert!(app.at_home(app.list()[0].0) && !app.viewing);
+        assert_eq!(app.selected_path(), Some(dir.join("a/x/4.jpg")));
+        app.show_place(Place::Timeline);
+        app.select(Some(dir.join("a/3.jpg")));
+        app.view(true);
+        press(&mut app, &ctx, 2.7, "a");
+        assert_eq!((app.viewing, app.selected_path()), (false, Some(dir.join("a/3.jpg"))));
+
+        app.show_place(Place::Folder(app.folders.iter().position(|f| f.path.ends_with("b")).unwrap()));
+        app.hide_folder(dir.join("a"), &ctx);
+        step(&mut app, &ctx, 4.0, vec![]);
+        assert_eq!((app.folders.len(), names(&app).as_str()), (2, "5.jpg"));
+        app.rescan(&ctx);
+        while app.scan.is_some() {
+            step(&mut app, &ctx, 5.0, vec![]);
+        }
+        assert_eq!(app.folders.len(), 2);
+        app.unhide_folder(&dir.join("a"), &ctx);
+        assert_eq!((app.folders.len(), names(&app).as_str()), (4, "1.jpg"));
+        press(&mut app, &ctx, 6.0, "Скрыть папку «a»");
+        assert_eq!(app.folders.len(), 2);
+        press(&mut app, &ctx, 7.0, "Вернуть");
+        assert_eq!((app.folders.len(), app.reach.hidden.len()), (4, 0));
+        press(&mut app, &ctx, 8.0, "Скрыть папку «a»");
+        assert!(!app.reach.covers(&dir.join("a/x")) && dir.join("a/2.jpg").exists());
+        drop(app);
+        clean_up(&dir);
+    }
+
+    #[test]
     fn cloud_files_stay_in_the_cloud() {
         let ctx = Context::default();
         let (dir, app) = library("cloud", &["1.jpg"], &ctx);
@@ -3417,6 +3604,7 @@ mod tests {
         assert!(decoder.thumbnail(&path, 256).is_ok());
         assert!(std::process::Command::new("attrib").arg("+O").arg(&path).status().unwrap().success());
         assert!(files::in_cloud(&path) && decoder.thumbnail(&path, 256).is_err());
+        assert!(files::cloud_app(&path).is_none() && formats::why(&path).starts_with("Файл в облаке"));
         drop(app);
         clean_up(&dir);
     }

@@ -95,6 +95,75 @@ impl App {
         self.selected = i;
     }
 
+    pub fn toggle_many(&mut self, list: &[At]) {
+        let paths: Vec<_> = list.iter().map(|&at| self.path(at)).collect();
+        (self.anchor, self.active) = (None, true);
+        if !paths.is_empty() && paths.iter().all(|p| self.picked.contains(p)) {
+            self.picked.retain(|p| !paths.contains(p));
+        } else {
+            self.picked.extend(paths);
+        }
+    }
+
+    pub fn at_home(&self, f: usize) -> bool {
+        self.place == Place::Folder(f) && !self.searching()
+    }
+
+    pub fn go_home(&mut self, at: At) {
+        let path = self.path(at);
+        self.show_place(Place::Folder(at.0));
+        self.select(Some(path));
+        (self.reveal, self.track, self.active) = (true, true, true);
+    }
+
+    pub fn pick_like(&mut self, (f, p): At, day: bool) {
+        let date = |photo: &Photo| photo.date.as_ref().and_then(|d| d.text.get(..10)).map(str::to_owned);
+        let mine = date(&self.folders[f].photos[p]);
+        let list: Vec<_> = self.list().into_iter().filter(|&at| if day { date(&self.folders[at.0].photos[at.1]) == mine } else { at.0 == f }).collect();
+        self.drop_group();
+        self.toggle_many(&list);
+    }
+
+    pub fn unhide_folder(&mut self, dir: &Path, ctx: &Context) {
+        self.reach.hidden.retain(|h| h != dir);
+        self.watch(ctx);
+        if self.scan.is_some() {
+            return self.rescan(ctx);
+        }
+        let mut found = vec![];
+        library::scan(dir, true, &self.reach, &[], &mut |folder| {
+            found.push(folder);
+            true
+        });
+        let keep = self.selected_path();
+        for folder in found {
+            self.refresh_folder(folder, &HashSet::new());
+        }
+        self.restack();
+        self.select(keep);
+    }
+
+    pub fn hide_folder(&mut self, dir: PathBuf, ctx: &Context) {
+        let inside: Vec<_> = self.folders.iter().filter(|f| f.path.starts_with(&dir)).flat_map(|f| &f.photos).map(|p| p.path.clone()).collect();
+        self.remember();
+        self.drop_group();
+        self.active = false;
+        self.reach.hidden.retain(|h| !h.starts_with(&dir));
+        self.forget(&inside.into_iter().collect());
+        let keep = self.selected_path();
+        self.drop_folders(&dir, false);
+        self.restack();
+        self.select(keep);
+        let text = tf!("Папка скрыта: {}", file_name(&dir));
+        self.say(Ok(text.clone()));
+        self.offer = Some((text, crate::Offer::Hidden(dir.clone())));
+        self.reach.hidden.push(dir);
+        self.watch(ctx);
+        if self.scan.is_some() {
+            self.rescan(ctx);
+        }
+    }
+
     pub fn pick_inside(&mut self, list: &[At], hits: &[usize], base: &HashSet<PathBuf>) {
         self.anchor = None;
         self.picked = hits.iter().map(|&i| self.path(list[i])).chain(base.iter().cloned()).collect();
@@ -298,7 +367,7 @@ impl App {
         if photos.len() < done.len() {
             let known: HashSet<_> = photos.iter().map(|p| p.path.clone()).collect();
             let back: HashSet<_> = done.iter().map(|d| &d.1).filter(|p| !known.contains(*p)).collect();
-            photos.extend(dirs.iter().filter_map(|d| library::read_folder(d)).flat_map(|f| f.0.photos).filter(|p| back.contains(&p.path)));
+            photos.extend(dirs.iter().filter_map(|d| library::read_folder(d, self.reach.whole)).flat_map(|f| f.0.photos).filter(|p| back.contains(&p.path)));
         }
         let renamed = job.moving && job.files.iter().all(|f| f.0.parent() == f.1.parent());
         let now = |path: PathBuf| new.get(&path).cloned().unwrap_or(path);
@@ -355,9 +424,9 @@ impl App {
     }
 
     fn add(&mut self, dir: &Path, photos: Vec<Photo>) {
-        let (place, root) = (low(dir), low(&self.root));
-        let Ok(inside) = place.strip_prefix(&root) else { return };
-        if photos.is_empty() || library::hidden(inside) {
+        let place = low(dir);
+        let Some(inside) = self.places().iter().find_map(|r| Some(place.strip_prefix(low(r)).ok()?.to_owned())) else { return };
+        if photos.is_empty() || library::hidden(&inside) || !self.reach.covers(dir) {
             return;
         }
         let keep = self.selected_path();

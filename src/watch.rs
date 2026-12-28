@@ -1,6 +1,6 @@
 use crate::{
     device::Held,
-    library::{self, Folder},
+    library::{self, Folder, Reach},
     App, Place,
 };
 use eframe::egui::Context;
@@ -37,6 +37,7 @@ enum News {
 pub struct Watch {
     root: PathBuf,
     deep: bool,
+    reach: Reach,
     rx: mpsc::Receiver<News>,
     held: Arc<Held>,
     thread: thread::JoinHandle<()>,
@@ -54,7 +55,7 @@ impl Watch {
         self.thread.is_finished()
     }
 
-    pub fn new(root: &Path, deep: bool, ctx: &Context) -> Option<Self> {
+    pub fn new(root: &Path, deep: bool, reach: &Reach, ctx: &Context) -> Option<Self> {
         let mut options = OpenOptions::new();
         let options = options.access_mode(FILE_LIST_DIRECTORY.0).share_mode(7).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
         let held = Held::new(options.open(root).ok()?);
@@ -66,13 +67,13 @@ impl Watch {
                 held.ended.store(true, SeqCst);
             })
         };
-        let (place, ctx) = (root.to_owned(), ctx.clone());
-        thread::spawn(move || read_changed(&place, deep, &events, |news| {
+        let (place, near, ctx) = (root.to_owned(), reach.clone(), ctx.clone());
+        thread::spawn(move || read_changed(&place, deep, &near, &events, |news| {
             let sent = tx.send(news).is_ok();
             ctx.request_repaint();
             sent
         }));
-        Some(Self { root: root.to_owned(), deep, rx, held, thread })
+        Some(Self { root: root.to_owned(), deep, reach: reach.clone(), rx, held, thread })
     }
 }
 
@@ -139,7 +140,7 @@ fn busy(path: &Path) -> bool {
     OpenOptions::new().read(true).share_mode(READ).open(path).is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
 }
 
-fn read_changed(root: &Path, deep: bool, events: &mpsc::Receiver<Event>, send: impl Fn(News) -> bool) {
+fn read_changed(root: &Path, deep: bool, reach: &Reach, events: &mpsc::Receiver<Event>, send: impl Fn(News) -> bool) {
     let mut waiting = HashSet::<PathBuf>::new();
     loop {
         let mut touched = HashSet::<PathBuf>::new();
@@ -168,7 +169,8 @@ fn read_changed(root: &Path, deep: bool, events: &mpsc::Receiver<Event>, send: i
             }
         }
         // ponytail: после переполнения удалённые целиком папки останутся до F5.
-        if all {
+        // На целом диске переполнения часты, а обход долог: там пропуски доберёт F5.
+        if all && !reach.whole {
             whole = vec![root.to_owned()];
         }
         if !deep {
@@ -176,7 +178,10 @@ fn read_changed(root: &Path, deep: bool, events: &mpsc::Receiver<Event>, send: i
         }
         let mut folders = HashMap::<PathBuf, Folder>::new();
         for path in whole {
-            library::scan(&path, deep, &mut |folder| {
+            if !reach.covers(&path) {
+                continue;
+            }
+            library::scan(&path, deep, reach, &[], &mut |folder| {
                 touched.extend(folder.photos.iter().map(|p| p.path.clone()));
                 folders.insert(folder.path.clone(), folder);
                 true
@@ -184,7 +189,10 @@ fn read_changed(root: &Path, deep: bool, events: &mpsc::Receiver<Event>, send: i
         }
         let dirs: HashSet<PathBuf> = touched.iter().filter_map(|p| Some(p.parent()?.to_owned())).collect();
         for dir in dirs {
-            let Some(folder) = folders.remove(&dir).or_else(|| library::read_folder(&dir).map(|f| f.0)) else {
+            if !folders.contains_key(&dir) && !reach.covers(&dir) {
+                continue;
+            }
+            let Some(folder) = folders.remove(&dir).or_else(|| library::read_folder(&dir, reach.whole).map(|f| f.0)) else {
                 if !send(News::Gone(dir)) {
                     return;
                 }
@@ -201,9 +209,15 @@ fn read_changed(root: &Path, deep: bool, events: &mpsc::Receiver<Event>, send: i
 
 impl App {
     pub fn watch(&mut self, ctx: &Context) {
-        if self.watching && !self.watch.as_ref().is_some_and(|w| w.root == self.root && w.deep != self.alone && !w.finished()) {
-            self.watch = None;
-            self.watch = Watch::new(&self.root, !self.alone, ctx);
+        if !self.watching {
+            return;
+        }
+        let places = self.places();
+        self.watch.retain(|w| places.contains(&w.root) && w.deep != self.alone && w.reach == self.reach && !w.finished());
+        for place in places {
+            if !self.watch.iter().any(|w| w.root == place) {
+                self.watch.extend(Watch::new(&place, !self.alone, &self.reach, ctx));
+            }
         }
     }
 
@@ -211,8 +225,7 @@ impl App {
         if self.scan.is_some() || self.transfer.is_some() {
             return;
         }
-        let Some(watch) = &self.watch else { return };
-        let news: Vec<News> = watch.rx.try_iter().take(8).collect();
+        let news: Vec<News> = self.watch.iter().flat_map(|w| w.rx.try_iter().take(8)).collect();
         if news.is_empty() {
             return;
         }
@@ -243,7 +256,7 @@ impl App {
         for news in news {
             match news {
                 News::Fresh(folder, writing) => changed |= self.refresh_folder(folder, &writing),
-                News::Gone(place) => changed |= self.drop_folders(&place),
+                News::Gone(place) => changed |= self.drop_folders(&place, true),
             }
         }
         if changed {
@@ -253,10 +266,10 @@ impl App {
         }
     }
 
-    fn drop_folders(&mut self, place: &Path) -> bool {
+    pub fn drop_folders(&mut self, place: &Path, gone: bool) -> bool {
         let mut changed = false;
         for f in (0..self.folders.len()).rev() {
-            if !self.folders[f].path.starts_with(place) || self.folders[f].path.is_dir() {
+            if !self.folders[f].path.starts_with(place) || gone && self.folders[f].path.is_dir() {
                 continue;
             }
             self.folders.remove(f);
@@ -274,7 +287,7 @@ impl App {
         changed
     }
 
-    fn refresh_folder(&mut self, fresh: Folder, writing: &HashSet<PathBuf>) -> bool {
+    pub fn refresh_folder(&mut self, fresh: Folder, writing: &HashSet<PathBuf>) -> bool {
         let renamed = self.learn_albums(fresh.albums);
         let new: Vec<_> = fresh.photos.into_iter().filter(|p| !writing.contains(&p.path)).collect();
         if new.is_empty() {

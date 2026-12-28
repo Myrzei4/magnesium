@@ -1,8 +1,8 @@
 use crate::{
-    files, fit,
-    lang::tr,
+    clip, files, fit,
+    lang::{tf, tr},
     look::{self, icon},
-    library, shell, App, Offer,
+    library, shell, sketch, App, Offer,
 };
 use eframe::egui::*;
 use std::{
@@ -28,6 +28,7 @@ static EJECT: AtomicBool = AtomicBool::new(false);
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 const IDLE: f64 = 2.5;
 const MOST: f32 = 2560.0;
+const RATES: [f64; 5] = [0.25, 0.5, 1.0, 1.5, 2.0];
 
 pub fn let_go() {
     EJECT.store(true, SeqCst);
@@ -40,13 +41,15 @@ pub fn let_go() {
     EJECT.store(false, SeqCst);
 }
 
-#[derive(Clone, Copy)]
 enum Order {
     Toggle,
     Seek(f64),
     Step(i32),
     Volume(f64),
     Fit(Vec2),
+    Rate(f64),
+    Again(bool),
+    Shot(mpsc::Sender<ColorImage>),
     Stop,
 }
 
@@ -66,10 +69,15 @@ pub struct Player {
     orders: mpsc::Sender<Order>,
     now: Arc<Mutex<Now>>,
     thread: Option<thread::JoinHandle<()>>,
+    cloud: bool,
     texture: Option<TextureHandle>,
     wanted: Vec2,
     target: Option<(f64, f64)>,
     moved: f64,
+    rate: f64,
+    again: bool,
+    trim: Option<[f64; 2]>,
+    strip: Strip,
 }
 
 #[implement(IMFMediaEngineNotify)]
@@ -249,7 +257,7 @@ fn run(path: &Path, volume: f64, orders: &mpsc::Receiver<Order>, now: &Mutex<Now
     }
     let (mut seek, mut wanted, mut redraw, mut awake) = (None, Vec2::splat(1280.0), false, false);
     let (mut steps, mut stepped) = (0_i32, None::<Instant>);
-    let (mut shown, mut times) = (0.0, vec![]);
+    let (mut shown, mut times, mut shot) = (0.0, vec![], None);
     loop {
         let mut order = orders.recv_timeout(Duration::from_millis(if awake { 4 } else { 15 })).ok();
         unsafe {
@@ -270,6 +278,12 @@ fn run(path: &Path, volume: f64, orders: &mpsc::Receiver<Order>, now: &Mutex<Now
                     }
                     Order::Volume(volume) => engine.SetVolume(volume)?,
                     Order::Fit(size) => (wanted, redraw) = (size, true),
+                    Order::Rate(rate) => {
+                        engine.SetDefaultPlaybackRate(rate)?;
+                        engine.SetPlaybackRate(rate)?;
+                    }
+                    Order::Again(on) => engine.SetLoop(on)?,
+                    Order::Shot(to) => shot = Some(to),
                     Order::Stop => return Ok(()),
                 }
                 order = orders.try_recv().ok();
@@ -311,6 +325,10 @@ fn run(path: &Path, volume: f64, orders: &mpsc::Receiver<Order>, now: &Mutex<Now
                     (steps, redraw) = (0, true);
                 }
             }
+            if let Some(to) = shot.take_if(|_| steps == 0 && stepped.is_none() && seek.is_none() && !engine.IsSeeking().as_bool()) {
+                let _ = to.send(screen.take(engine, [size.x.round() as u32, size.y.round() as u32])?);
+                redraw = true;
+            }
             if new.is_some() || redraw {
                 let k = (wanted.x / size.x).min(wanted.y / size.y).min(MOST / size.max_elem()).min(1.0);
                 let part = (size * k).round().max(Vec2::splat(2.0));
@@ -339,6 +357,153 @@ fn run(path: &Path, volume: f64, orders: &mpsc::Receiver<Order>, now: &Mutex<Now
     }
 }
 
+const HALF: usize = 24;
+const TALL: f32 = 112.0;
+
+#[derive(Default)]
+struct Reel {
+    frames: Vec<(f64, ColorImage)>,
+    first: bool,
+    last: bool,
+}
+
+#[derive(Default)]
+struct Strip {
+    frames: Vec<(f64, TextureHandle)>,
+    ends: [bool; 2],
+    asked: Option<f64>,
+    job: Option<(mpsc::Receiver<Reel>, thread::JoinHandle<()>)>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Strip {
+    fn drop(&mut self) {
+        self.stop.store(true, SeqCst);
+        if let Some((_, thread)) = self.job.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Strip {
+    fn show(&mut self, ctx: &Context, path: &Path, area: Rect, size: Vec2, at: f64, still: bool) -> Option<f64> {
+        if let Some(reel) = self.job.as_ref().and_then(|j| j.0.try_recv().ok()) {
+            self.ends = [reel.first, reel.last];
+            self.frames = reel.frames.into_iter().map(|(t, f)| (t, ctx.load_texture("frame", f, TextureOptions::LINEAR))).collect();
+        }
+        if self.job.as_ref().is_some_and(|j| j.1.is_finished()) {
+            self.job = None;
+        }
+        let tile = vec2((56.0 * size.x / size.y.max(1.0)).clamp(24.0, 140.0), 56.0);
+        let side = (((area.width() - 48.0) / (tile.x + 2.0) - 1.0) / 2.0).clamp(1.0, 7.0) as usize;
+        let now = self.frames.partition_point(|f| f.0 <= at + 0.002).saturating_sub(1);
+        let near = self.frames.first().is_some_and(|f| f.0 <= at + 0.002 || self.ends[0]) && self.frames.last().is_some_and(|f| f.0 > at + 0.002 || self.ends[1]);
+        let enough = near && (now >= side || self.ends[0]) && (now + side < self.frames.len() || self.ends[1]);
+        if still && !enough && self.job.is_none() && self.asked != Some(at) {
+            self.asked = Some(at);
+            let ((tx, rx), path, stop, ctx) = (mpsc::channel(), path.to_owned(), self.stop.clone(), ctx.clone());
+            OPEN.fetch_add(1, SeqCst);
+            let thread = thread::spawn(move || {
+                let reel = read_reel(&path, at, &|| stop.load(SeqCst) || EJECT.load(SeqCst));
+                OPEN.fetch_sub(1, SeqCst);
+                let _ = tx.send(reel.unwrap_or_default());
+                ctx.request_repaint();
+            });
+            self.job = Some((rx, thread));
+        }
+        if !near {
+            return None;
+        }
+        let from = now.saturating_sub(side).min(self.frames.len().saturating_sub(side * 2 + 1));
+        let mut chosen = None;
+        let above = area.with_max_y(area.bottom() - 56.0);
+        shell::bottom_pill(ctx, "frames", above, |ui| {
+            for (i, (time, texture)) in self.frames.iter().enumerate().skip(from).take(side * 2 + 1) {
+                let (rect, response) = ui.allocate_exact_size(tile, Sense::click());
+                response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, i == now, tf!("Кадр {}", fine(*time))));
+                Image::new((texture.id(), tile)).corner_radius(4.0).paint_at(ui, rect);
+                let line = if i == now { Stroke::new(2.0_f32, look::accent()) } else if response.hovered() { Stroke::new(1.0_f32, look::ink()) } else { Stroke::NONE };
+                ui.painter().rect_stroke(rect, 4.0, line, StrokeKind::Inside);
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && i != now {
+                    chosen = Some(time + 0.0005);
+                }
+            }
+        });
+        chosen
+    }
+}
+
+fn read_reel(path: &Path, at: f64, stop: &dyn Fn() -> bool) -> Result<Reel> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
+        let screen = Screen::new()?;
+        let (mut token, mut manager) = (0, None);
+        MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+        let manager = manager.unwrap();
+        manager.ResetDevice(&screen.device, token)?;
+        let mut about = None;
+        MFCreateAttributes(&mut about, 3)?;
+        let about = about.unwrap();
+        about.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
+        about.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        about.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+        let reader = MFCreateSourceReaderFromURL(&files::long(path), &about)?;
+        let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        reader.SetStreamSelection(stream, true)?;
+        let native = reader.GetNativeMediaType(stream, 0)?;
+        let pair = |key| native.GetUINT64(key).map(|v| ((v >> 32) as f32, v as u32 as f32)).ok().filter(|p| p.0 > 0.0 && p.1 > 0.0);
+        let (w, h) = pair(&MF_MT_FRAME_SIZE).ok_or(E_FAIL)?;
+        let (x, y) = pair(&MF_MT_PIXEL_ASPECT_RATIO).unwrap_or((1.0, 1.0));
+        let turns = native.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0) / 90;
+        let rate = pair(&MF_MT_FRAME_RATE).map_or(30.0, |(n, d)| (n / d) as f64);
+        let ratio = if turns % 2 == 1 { h * y / (w * x) } else { w * x / (h * y) };
+        let [w, h] = [TALL * ratio, TALL].map(|s| ((s / 2.0).round() as usize * 2).clamp(16, 1024));
+        let kind = MFCreateMediaType()?;
+        kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+        kind.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | h as u64)?;
+        kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
+        reader.SetCurrentMediaType(stream, None, &kind)?;
+        let start = (at - (HALF as f64 + 2.0) / rate.max(1.0)).max(0.0);
+        let place = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::from((start * 1e7) as i64);
+        reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &place)?;
+        let mut reel = Reel { first: start == 0.0, ..Default::default() };
+        let mut after = 0;
+        while after <= HALF && !stop() {
+            let (mut flags, mut time, mut sample) = (0, 0, None);
+            reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))?;
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                reel.last = true;
+                break;
+            }
+            let Some(sample) = sample else { continue };
+            let time = time as f64 / 1e7;
+            if time < start - 0.002 {
+                continue;
+            }
+            let buffer = sample.ConvertToContiguousBuffer()?;
+            let (mut data, mut len) = (std::ptr::null_mut(), 0);
+            buffer.Lock(&mut data, None, Some(&mut len))?;
+            let bytes = std::slice::from_raw_parts(data, len as usize);
+            let pixels: Vec<_> = bytes.chunks_exact(4).take(w * h).map(|p| Color32::from_rgb(p[2], p[1], p[0])).collect();
+            buffer.Unlock()?;
+            if pixels.len() < w * h {
+                return Err(E_FAIL.into());
+            }
+            reel.frames.push((time, ColorImage::new([w, h], pixels)));
+            after += (time > at + 0.002) as usize;
+        }
+        let before = reel.frames.len() - after;
+        if before > HALF {
+            reel.frames.drain(..before - HALF);
+            reel.first = false;
+        }
+        Ok(reel)
+    }
+}
+
 impl Player {
     fn new(path: &Path, volume: f64, ctx: &Context) -> Self {
         let (tx, rx) = mpsc::channel();
@@ -351,7 +516,7 @@ impl Player {
             state.lock().unwrap().closed = Some(result);
             screen.request_repaint();
         });
-        Self { path: path.to_owned(), orders: tx, now, thread: Some(thread), texture: None, wanted: Vec2::ZERO, target: None, moved: ctx.input(|i| i.time) }
+        Self { path: path.to_owned(), orders: tx, now, thread: Some(thread), cloud: files::in_cloud(path), texture: None, wanted: Vec2::ZERO, target: None, moved: ctx.input(|i| i.time), rate: 1.0, again: false, trim: None, strip: Strip::default() }
     }
 
     fn tell(&self, order: Order) {
@@ -377,7 +542,11 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.tell(Order::Stop);
-        if let Some(thread) = self.thread.take() {
+        if self.cloud {
+            self.strip.job = None;
+        }
+        // Чтение из облака может надолго застрять в Windows, его не ждём.
+        if let Some(thread) = self.thread.take().filter(|_| !self.cloud) {
             let _ = thread.join();
         }
     }
@@ -388,16 +557,84 @@ pub fn clock(seconds: f64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
+fn fine(seconds: f64) -> String {
+    let tenths = (seconds.max(0.0) * 10.0 + 0.01) as u64;
+    format!("{}{}{}", clock(tenths as f64 / 10.0), if crate::lang::english() { '.' } else { ',' }, tenths % 10)
+}
+
+struct Kept {
+    from: PathBuf,
+    copy: PathBuf,
+    open: bool,
+}
+
+pub struct Films {
+    done: (mpsc::Sender<std::result::Result<Kept, String>>, mpsc::Receiver<std::result::Result<Kept, String>>),
+    jobs: Vec<thread::JoinHandle<()>>,
+    pub strip: bool,
+}
+
+impl Films {
+    pub fn new(strip: bool) -> Self {
+        Self { done: mpsc::channel(), jobs: vec![], strip }
+    }
+
+    fn busy(&self) -> bool {
+        self.jobs.iter().any(|j| !j.is_finished())
+    }
+
+    fn save(&mut self, from: &Path, open: bool, ctx: &Context, work: impl FnOnce(&Path) -> std::result::Result<PathBuf, String> + Send + 'static) {
+        self.jobs.retain(|j| !j.is_finished());
+        let (from, tx, ctx) = (from.to_owned(), self.done.0.clone(), ctx.clone());
+        self.jobs.push(thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&from))).unwrap_or_else(|_| Err(tr("ошибка в программе").into()));
+            let _ = tx.send(result.map(|copy| Kept { from, copy, open }));
+            ctx.request_repaint();
+        }));
+    }
+}
+
+impl Drop for Films {
+    fn drop(&mut self) {
+        self.jobs.drain(..).for_each(|j| drop(j.join()));
+    }
+}
+
 impl App {
+    fn save_frame(&mut self, ctx: &Context) {
+        let Some(player) = &self.player else { return };
+        let (tx, rx) = mpsc::channel();
+        player.tell(Order::Shot(tx));
+        self.films.save(&player.path, false, ctx, move |path| {
+            let frame = rx.recv().map_err(|_| tr("видео закрылось раньше").to_owned())?;
+            sketch::write_photo(path, &frame, tr("кадр"))
+        });
+    }
+
+    fn save_clip(&mut self, [from, to]: [f64; 2], ctx: &Context) {
+        let Some(player) = &self.player else { return };
+        self.films.save(&player.path, true, ctx, move |path| clip::save(path, from, to));
+    }
+
     pub fn mind_player(&mut self, ctx: &Context) {
+        while let Ok(kept) = self.films.done.1.try_recv() {
+            match kept {
+                Ok(kept) => {
+                    self.say(Ok(tf!("Сохранено: {}", library::file_name(&kept.copy))));
+                    self.show_copy(&kept.from, kept.copy, kept.open, true);
+                }
+                Err(e) => self.say(Err(tf!("Не сохранено: {}", e))),
+            }
+        }
         let Some(player) = &self.player else { return };
         let away = !self.viewing || self.show.is_some() || self.asking.is_some() || self.rename.is_some() || self.transfer.is_some() || self.selected_path().as_ref() != Some(&player.path);
         let closed = player.now.lock().unwrap().closed.take();
         if let Some(Err(_)) = &closed {
-            let text = tr("Windows не может проиграть это видео здесь. Возможно, поможет другой проигрыватель").to_owned();
             let path = player.path.clone();
+            let cloud = files::in_cloud(&path);
+            let text = if cloud { crate::formats::why(&path) } else { tr("Windows не может проиграть это видео здесь. Возможно, поможет другой проигрыватель") }.to_owned();
             self.say(Err(text.clone()));
-            self.offer = Some((text, Offer::Player(path)));
+            self.offer = if !cloud { Some((text, Offer::Player(path))) } else { files::cloud_app(&path).map(|app| (text, Offer::Cloud(app))) };
         }
         if away || closed.is_some() {
             self.player = None;
@@ -437,6 +674,11 @@ impl App {
             player.step(step, time);
             return true;
         }
+        if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::S)) {
+            player.moved = time;
+            self.save_frame(ctx);
+            return true;
+        }
         if mute {
             player.moved = time;
             self.mute = !self.mute;
@@ -457,7 +699,7 @@ impl App {
         let ctx = ui.ctx().clone();
         if std::mem::take(&mut self.play_now) && self.player.is_none() {
             self.toggle_video(path, &ctx);
-        } else if response.clicked() {
+        } else if response.clicked() && !Popup::is_any_open(&ctx) {
             self.toggle_video(path, &ctx);
         }
         if response.double_clicked() {
@@ -482,6 +724,15 @@ impl App {
             player.tell(Order::Fit(pixels));
         }
         let Some(texture) = &player.texture else {
+            if player.cloud {
+                shell::bottom_pill(&ctx, "loading", area, |ui| {
+                    ui.add_space(8.0);
+                    ui.add(Spinner::new().size(14.0).color(look::secondary()));
+                    ui.add_space(6.0);
+                    ui.label(tr("Загружаю из облака…"));
+                    ui.add_space(8.0);
+                });
+            }
             return false;
         };
         (self.shown, self.fade) = (None, None);
@@ -507,6 +758,12 @@ impl App {
         }
         let mut at = player.time();
         let (mut toggle, mut volume, mut mute) = (false, self.volume, self.mute);
+        let (mut shot, mut mark, mut save, busy, mut strip) = (false, None, None, self.films.busy(), self.films.strip);
+        if !playing && (strip || player.trim.is_some()) {
+            if let Some(to) = player.strip.show(&ctx, &player.path, area, size, at, !seeking && player.target.is_none() && !pressed) {
+                player.seek(to, clock_now);
+            }
+        }
         shell::bottom_pill(&ctx, "player", area, |ui| {
             if look::icon_button(ui, icon::FRAME_BACK, tr("Кадр назад"), ",").clicked() {
                 player.step(-1, clock_now);
@@ -517,17 +774,43 @@ impl App {
                 player.step(1, clock_now);
             }
             ui.add_space(6.0);
-            ui.label(RichText::new(clock(at)).color(look::secondary()));
+            let trimming = player.trim.is_some();
+            ui.label(RichText::new(if trimming { fine(at) } else { clock(at) }).color(look::secondary()));
             ui.add_space(6.0);
-            ui.spacing_mut().slider_width = (area.width() - 400.0).clamp(80.0, 520.0);
-            ui.visuals_mut().slider_trailing_fill = true;
+            ui.spacing_mut().slider_width = (area.width() - if trimming { 620.0 } else { 440.0 }).clamp(60.0, 520.0);
+            ui.visuals_mut().slider_trailing_fill = !trimming;
             let line = ui.add(Slider::new(&mut at, 0.0..=length.max(0.1)).show_value(false));
             line.widget_info(|| WidgetInfo::labeled(WidgetType::Slider, true, tr("Перемотка")));
             if line.changed() {
                 player.seek(at, clock_now);
             }
+            if let Some(marks) = player.trim {
+                let track = line.rect.x_range().shrink(line.rect.height() / 2.5);
+                let x = marks.map(|m| lerp(track.min..=track.max, (m / length.max(0.1)) as f32));
+                ui.painter().hline(x[0]..=x[1], line.rect.bottom() - 3.0, Stroke::new(3.0_f32, look::accent()));
+            }
             line.on_hover_text(tr("Shift и стрелки: на 5 секунд"));
             ui.add_space(6.0);
+            if let Some([from, to]) = &mut player.trim {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if ui.button(tf!("Начало {}", fine(*from))).on_hover_text(tr("Начать отсюда. Без потери качества начало встаёт на ближайший опорный кадр, обычно чуть раньше")).clicked() {
+                    mark = Some(at);
+                }
+                if ui.button(tf!("Конец {}", fine(*to))).on_hover_text(tr("Закончить отрезок этим кадром")).clicked() {
+                    *to = at;
+                    if *from >= at {
+                        *from = 0.0;
+                    }
+                }
+                let some = *from > 0.0 || *to < length;
+                if look::primary(ui, some && !busy, if busy { tr("Сохраняю…") } else { tr("Сохранить") }).on_hover_text(tr("Новый файл рядом, без потери качества. Исходное видео не меняется")).clicked() {
+                    save = Some([*from, if *to < length { *to } else { f64::INFINITY }]);
+                }
+                if look::icon_button(ui, icon::CLOSE, tr("Не обрезать"), "").clicked() {
+                    player.trim = None;
+                }
+                return;
+            }
             ui.label(RichText::new(clock(length)).color(look::secondary()));
             ui.add_space(6.0);
             let (glyph, name) = if mute || volume == 0.0 { (icon::MUTE, tr("Включить звук")) } else { (icon::SOUND, tr("Выключить звук")) };
@@ -540,8 +823,66 @@ impl App {
             if line.changed() {
                 mute = false;
             }
-            ui.add_space(6.0);
+            let more = look::icon_button(ui, icon::MORE, tr("Ещё для видео"), "");
+            let open = Popup::menu(&more).align(RectAlign::TOP_END).show(|ui| {
+                ui.set_width(232.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let item = |ui: &mut Ui, glyph, name, hint: &str| look::row(ui, glyph, name, hint, 0.0, false).clicked().then(|| ui.close()).is_some();
+                let tick = |on| if on { icon::CHECK } else { "" };
+                shot = item(ui, icon::OPEN_PHOTO, tr("Сохранить кадр как фото"), "S");
+                if clip::fits(&player.path) && length > 0.0 && item(ui, icon::CUT, tr("Обрезать видео"), "") {
+                    player.trim = Some([0.0, length]);
+                    if playing {
+                        player.tell(Order::Toggle);
+                    }
+                }
+                ui.separator();
+                if item(ui, tick(strip), tr("Лента кадров на паузе"), "") {
+                    strip = !strip;
+                }
+                if item(ui, tick(player.again), tr("Повторять"), "") {
+                    player.again = !player.again;
+                    player.tell(Order::Again(player.again));
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(tr("Скорость")).small().color(look::muted()));
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().button_padding.x = 6.0;
+                    for rate in RATES {
+                        let name = format!("{}×", if crate::lang::english() { rate.to_string() } else { rate.to_string().replace('.', ",") });
+                        if ui.add(Button::selectable(player.rate == rate, name).min_size(vec2(44.0, look::ROW))).clicked() {
+                            player.rate = rate;
+                            player.tell(Order::Rate(rate));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if open.is_some() {
+                player.moved = clock_now;
+            }
         });
+        self.films.strip = strip;
+        if let (Some(at), Some(player)) = (mark, &mut self.player) {
+            match clip::start(path, at) {
+                Ok(start) => {
+                    let to = player.trim.map_or(length, |t| t[1]);
+                    player.trim = Some([start, if to > start { to } else { length }]);
+                    player.seek(start + 0.0005, clock_now);
+                }
+                Err(e) => self.say(Err(tf!("Не обрезать: {}", e))),
+            }
+        }
+        if shot {
+            self.save_frame(&ctx);
+        }
+        if let Some(marks) = save {
+            self.save_clip(marks, &ctx);
+        }
         if (volume, mute) != (self.volume, self.mute) {
             (self.volume, self.mute) = (volume, mute);
             let loudness = self.loudness();
@@ -680,6 +1021,12 @@ mod tests {
             wait(&player, "конец", |now| !now.playing && now.time > 3.8);
             player.tell(Order::Toggle);
             wait(&player, "сначала", |now| now.playing && now.time < 1.0);
+            player.tell(Order::Again(true));
+            player.tell(Order::Rate(2.0));
+            let start = Instant::now();
+            wait(&player, "вдвое быстрее", |now| now.time > 3.0);
+            assert!(start.elapsed() < Duration::from_millis(2200), "{:?}", start.elapsed());
+            wait(&player, "по кругу", |now| now.playing && now.time < 1.0);
             drop(player);
             std::fs::remove_file(&path).unwrap();
         }
@@ -739,6 +1086,56 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn digits(f: &ColorImage) -> i32 {
+        let [w, h] = f.size;
+        (0..8).filter(|k| f[(w * (2 * k + 1) / 16, h * 19 / 20)].g() > 128).map(|k| 1 << k).sum()
+    }
+
+    #[test]
+    fn cuts_and_strips() {
+        let dir = std::env::temp_dir().join(format!("viewer-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("1.mp4");
+        film(&path, [320, 240], 30, 5, 0).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let at = |n: i32| n as f64 / 30.0 + 0.0005;
+        let numbers = |path: &Path, center: f64| {
+            let reel = read_reel(path, center, &|| false).unwrap();
+            (reel.frames.iter().map(|(t, f)| ((t * 30.0).round() as i32, digits(f))).collect::<Vec<_>>(), reel.first, reel.last)
+        };
+        assert_eq!(numbers(&path, at(70)), ((47..=95).map(|n| (n, n)).collect(), false, false));
+        assert_eq!(numbers(&path, at(3)), ((0..=28).map(|n| (n, n)).collect(), true, false));
+        assert_eq!(numbers(&path, at(149)).0.last(), Some(&(149, 149)));
+        let side = dir.join("side.mp4");
+        film(&side, [320, 240], 30, 1, 90).unwrap();
+        let reel = read_reel(&side, 0.0, &|| false).unwrap();
+        let f = &reel.frames[0].1;
+        let [w, h] = f.size;
+        assert!(w * 4 == h * 3 && close(f[(w - 4, 4)], [0, 0, 0]) && close(f[(30, 4)], [255, 0, 0]), "{:?} {:?} {:?}", f.size, f[(w - 4, 4)], f[(30, 4)]);
+        for (a, b) in [(40, 60), (0, 20), (100, 149)] {
+            let copy = clip::save(&path, at(a), at(b)).unwrap();
+            let player = Player::new(&copy, 0.0, &Context::default());
+            wait(&player, "первый кадр", |now| now.frame.is_some());
+            let (first, length) = { let now = player.now.lock().unwrap(); (digits(now.frame.as_ref().unwrap()), now.length) };
+            let a = (clip::start(&path, at(a)).unwrap() * 30.0).round() as i32;
+            assert!(first == a && (length - (b - a + 1) as f64 / 30.0).abs() < 0.05, "{a}: {first}, {length}");
+            wait(&player, "конец", |now| !now.playing && now.time > 0.3);
+            let last = digits(player.now.lock().unwrap().frame.as_ref().unwrap());
+            assert!((last - b).abs() <= 1, "{b}: {last}");
+            drop(player);
+            let again = clip::save(&copy, at(5), at(10)).unwrap();
+            println!("{a}..{b}: {:?}\n{:?}", numbers(&copy, 0.2), numbers(&again, 0.0));
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(clip::save(&path.with_file_name("нет.mp4"), 0.0, 1.0).is_err());
+        for cut in [30, 5000, before.len() / 2, before.len() - 400] {
+            std::fs::write(dir.join("bad.mp4"), &before[..cut]).unwrap();
+            assert!(clip::save(&dir.join("bad.mp4"), 1.0, 2.0).is_err(), "{cut}");
+        }
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().ends_with(".tmp")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn shows_time() {
         assert_eq!([0.0, 9.9, 75.0, 3725.0].map(clock), ["0:00", "0:09", "1:15", "1:02:05"]);
@@ -752,6 +1149,9 @@ mod tests {
             film(&path, [3840, 2160], 60, 6, 0).unwrap();
         }
         let ctx = Context::default();
+        let start = Instant::now();
+        let reel = read_reel(&path, 3.3, &|| false).unwrap();
+        println!("strip of {} in {:?}", reel.frames.len(), start.elapsed());
         let start = Instant::now();
         let player = Player::new(&path, 0.0, &ctx);
         player.tell(Order::Fit(vec2(2560.0, 1440.0)));
@@ -802,6 +1202,29 @@ mod tests {
         assert_eq!(app.selected, 0);
         press(&mut app, Key::Comma, Modifiers::NONE);
         until(&mut app, "кадр назад", &|a| now(a).is_some_and(|n| !n.0 && (n.1 - at - 5.0).abs() < 0.3));
+        until(&mut app, "лента кадров", &|a| !a.player.as_ref().unwrap().strip.frames.is_empty());
+        press(&mut app, Key::S, Modifiers::NONE);
+        until(&mut app, "снимок", &|a| a.folders[0].photos.len() == 3);
+        let frame = now(&app).unwrap().1;
+        let shot = app.folders[0].photos[1].path.clone();
+        let photo = crate::image::full(&shot, 0, None).unwrap();
+        assert_eq!((photo.size, digits(&photo)), ([320, 240], (frame * 30.0 + 0.05) as i32 & 255));
+        assert!(app.player.is_some() && app.selected == 0);
+        let film_date = crate::image::date(None, &dir.join("1.mp4"));
+        let decoder = crate::image::Decoder::new().unwrap();
+        assert!(film_date.taken && crate::image::date(Some(&decoder), &shot).text == film_date.text, "{}", film_date.text);
+        app.save_clip([0.0, 1.0], &ctx);
+        until(&mut app, "отрезок", &|a| a.folders[0].photos.len() == 4);
+        let clip = app.folders[0].photos[1].path.clone();
+        assert_eq!(app.selected_path(), Some(clip.clone()));
+        app.player = None;
+        app.forget(&[shot.clone(), clip.clone()].into());
+        [shot, clip].iter().for_each(|p| assert!((0..200).any(|_| std::fs::remove_file(p).is_ok() || { thread::sleep(Duration::from_millis(10)); false })));
+        app.selected = 0;
+        app.toggle_video(&dir.join("1.mp4"), &ctx);
+        until(&mut app, "снова", &|a| now(a).is_some_and(|n| n.0));
+        app.player.as_ref().unwrap().tell(Order::Toggle);
+        until(&mut app, "снова пауза", &|a| now(a).is_some_and(|n| !n.0));
         press(&mut app, Key::Space, Modifiers::NONE);
         until(&mut app, "дальше", &|a| now(a).is_some_and(|n| n.0));
         assert!(!app.folders[0].photos[0].starred);

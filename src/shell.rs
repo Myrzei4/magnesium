@@ -5,10 +5,12 @@ use crate::{
     App, Offer, Order, Place, ORDERS,
 };
 use eframe::egui::{self, *};
+use std::path::{Path, PathBuf};
 
 type At = (usize, usize);
 
 pub const PILL: f32 = 76.0;
+const EYE: f32 = 28.0;
 const TOAST: f64 = 5.0;
 
 pub fn work_bar(ctx: &Context, id: &str, enabled: bool, right: impl FnOnce(&mut Ui), left: impl FnOnce(&mut Ui)) {
@@ -46,6 +48,30 @@ pub fn bottom_pill(ctx: &Context, id: &str, area: Rect, content: impl FnOnce(&mu
 }
 
 impl App {
+    fn folder_link(&self, ui: &mut Ui, f: usize) -> bool {
+        let path = &self.folders[f].path;
+        let mut name = file_name(path);
+        if name.chars().count() > 28 {
+            name = name.chars().take(27).chain(['…']).collect();
+        }
+        look::button(ui, icon::FOLDER, &name).on_hover_text(format!("{}\n{}", path.display(), tr("Перейти в папку"))).clicked()
+    }
+
+    fn can_hide(&self, dir: &Path) -> bool {
+        !self.root.starts_with(dir) && dir.parent().is_some()
+    }
+
+    fn hide_item(&self, ui: &mut Ui, dir: &Path) -> Option<PathBuf> {
+        if !self.can_hide(dir) {
+            return None;
+        }
+        let hint = tr("Вместе с папками внутри. Файлы останутся на месте, вернуть можно в настройках");
+        look::row(ui, icon::HIDDEN, tr("Не показывать эту папку"), "", 0.0, false).on_hover_text(hint).clicked().then(|| {
+            ui.close();
+            dir.to_owned()
+        })
+    }
+
     pub fn sidebar(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 4.0;
         let photos = || self.folders.iter().flat_map(|f| &f.photos);
@@ -122,25 +148,50 @@ impl App {
             ui.label(RichText::new(tr("Папки")).small().color(look::muted()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(self.picker.is_none(), |ui| {
-                    let hint = tf!("сейчас {}", self.root.display());
+                    let hint = if self.reach.whole { tr("сейчас весь компьютер").to_owned() } else { tf!("сейчас {}", self.root.display()) };
                     if icon_button(ui, icon::OPEN, tr("Выбрать другую папку"), &hint).clicked() {
                         self.pick_folder(tr("Папка с фото"), ui.ctx());
                     }
                 });
             });
         });
-        let mut check = None;
+        let (mut check, mut hide) = (None, None);
         let busy = self.progress();
         let foot = look::ROW + 12.0 + if busy.is_some() { look::ROW } else { 0.0 };
         let height = (ui.available_height() - foot).max(look::ROW);
-        ScrollArea::vertical().auto_shrink(false).max_height(height).show_rows(ui, look::ROW, self.folders.len(), |ui, rows| {
+        let mut whole = None;
+        let mut area = ScrollArea::vertical().auto_shrink(false).max_height(height);
+        if let (true, Place::Folder(n)) = (std::mem::take(&mut self.track), self.place) {
+            area = area.vertical_scroll_offset((n as f32 * (look::ROW + 4.0) - height / 2.0).max(0.0));
+        }
+        area.show_rows(ui, look::ROW, self.folders.len(), |ui, rows| {
             for i in rows {
                 let f = &self.folders[i];
-                let depth = f.path.strip_prefix(&self.root).map_or(0, |p| p.components().count());
+                let dir = &f.path;
+                let depth = if self.reach.whole { 0 } else { dir.strip_prefix(&self.root).map_or(0, |p| p.components().count()) };
                 let selected = self.place == Place::Folder(i) && !self.searching();
-                let row = row(ui, icon::FOLDER, &file_name(&f.path), &f.photos.len().to_string(), depth.saturating_sub(1) as f32 * 16.0, selected);
+                let row = ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let width = ui.available_width() - EYE;
+                    let row = ui.allocate_ui(vec2(width, look::ROW), |ui| row(ui, icon::FOLDER, &file_name(dir), &f.photos.len().to_string(), depth.saturating_sub(1) as f32 * 16.0, selected)).inner;
+                    if self.can_hide(dir) {
+                        let (rect, eye) = ui.allocate_exact_size(vec2(EYE, look::ROW), Sense::click());
+                        eye.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tf!("Скрыть папку «{}»", file_name(dir))));
+                        let over = eye.hovered() || eye.has_focus();
+                        let (glyph, color) = if over { (icon::HIDDEN, look::ink()) } else { (icon::SHOWN, look::muted()) };
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, look::icons(14.0), color);
+                        if eye.on_hover_text(tr("Не показывать эту папку")).clicked() {
+                            hide = Some(dir.clone());
+                        }
+                    }
+                    row
+                }).inner;
                 row.context_menu(|ui| {
                     ui.set_width(280.0);
+                    if look::row(ui, icon::CHECK, tr("Выбрать всю папку"), "", 0.0, false).clicked() {
+                        whole = Some(i);
+                        ui.close();
+                    }
                     let free = self.repair.is_none() && f.photos.iter().any(|p| crate::is_jpeg(&p.path));
                     ui.add_enabled_ui(free, |ui| {
                         if look::row(ui, icon::REPAIR, tr("Найти и починить повреждённые"), "", 0.0, false).clicked() {
@@ -148,12 +199,17 @@ impl App {
                             ui.close();
                         }
                     });
+                    hide = hide.take().or_else(|| self.hide_item(ui, dir));
                 });
-                if row.on_hover_text(f.path.to_string_lossy()).clicked() {
+                if row.on_hover_text(dir.to_string_lossy()).clicked() {
                     chosen = Some(Place::Folder(i));
                 }
             }
         });
+        if let Some(i) = whole {
+            self.show_place(Place::Folder(i));
+            self.toggle_many(&self.list());
+        }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             if row(ui, icon::SETTINGS, tr("Настройки"), "", 0.0, false).clicked() {
                 self.settings = true;
@@ -162,6 +218,9 @@ impl App {
                 self.progress_line(ui, &text);
             }
         });
+        if let Some(dir) = hide {
+            self.hide_folder(dir, ui.ctx());
+        }
         if let Some(f) = check {
             self.show_place(Place::Folder(f));
             self.start_repair(f, None, ui.ctx());
@@ -362,6 +421,11 @@ impl App {
             let name = if group.len() > 1 { tf!("Выбрано фото: {}", group.len()) } else { group::named(&[self.path(group[0])]) };
             look::cut(ui, &name, 220.0, look::ink());
             ui.add_space(8.0);
+            if let [(f, _)] = *group {
+                if !self.at_home(f) && self.folder_link(ui, f) {
+                    return self.go_home(group[0]);
+                }
+            }
             self.actions(ui, group);
             if icon_button(ui, icon::CLOSE, tr("Снять выбор"), "Esc").clicked() {
                 self.drop_group();
@@ -515,6 +579,9 @@ impl App {
             self.player = None;
             self.play(&self.path(first));
         }
+        if single && !self.at_home(first.0) && item(ui, icon::FOLDER, tr("Перейти в папку"), "") {
+            self.go_home(first);
+        }
         if single {
             if item(ui, icon::REVEAL, tr("Показать в проводнике"), "Ctrl+E") {
                 self.reveal(first);
@@ -528,6 +595,15 @@ impl App {
         }
         if full {
             line(ui);
+            if single && self.folders[first.0].photos[first.1].date.is_some() && item(ui, icon::TIMELINE, tr("Выбрать весь день"), "") {
+                self.pick_like(first, true);
+            }
+            if single && item(ui, icon::FOLDER, tr("Выбрать всю папку"), "") {
+                self.pick_like(first, false);
+            }
+            if single {
+                line(ui);
+            }
             if item(ui, icon::DELETE, tr("Удалить в корзину"), "Delete") {
                 self.asking = Some(group.iter().map(|&at| self.path(at)).collect());
             }
@@ -560,6 +636,9 @@ impl App {
                 let Some(photo) = self.folders.get(f).and_then(|x| x.photos.get(p)) else { return };
                 ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
                 ui.label(RichText::new(file_name(&photo.path)).font(look::strong(14.0)));
+                if self.folder_link(ui, f) {
+                    return self.go_home((f, p));
+                }
                 ui.label(RichText::new(tf!("{} из {}", self.selected + 1, list.len())).color(look::secondary()));
                 if let Some(date) = &photo.date {
                     ui.label(RichText::new(date.to_string()).color(look::secondary()));
@@ -602,9 +681,14 @@ impl App {
                         Offer::Import(_) => tr("Импорт"),
                         Offer::Damaged => tr("Показать"),
                         Offer::Player(_) => tr("Открыть"),
+                        Offer::Cloud(_) => tr("Запустить OneDrive"),
+                        Offer::Hidden(_) => tr("Вернуть"),
                     });
                     let width = ui.available_width() - if undo || offer.is_some() { 160.0 } else { 48.0 };
-                    let label = look::cut(ui, &text.unwrap_or_default(), width, color);
+                    let label = ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        ui.add(Label::new(RichText::new(text.unwrap_or_default()).color(color)).wrap())
+                    }).inner;
                     if !self.report.is_empty() {
                         label.on_hover_text(&self.report);
                     }
@@ -617,6 +701,8 @@ impl App {
                             Some((_, Offer::Import(source))) => self.ask_import(source, ui.ctx()),
                             Some((_, Offer::Damaged)) => self.show_place(Place::Damaged),
                             Some((_, Offer::Player(path))) => self.play(&path),
+                            Some((_, Offer::Cloud(app))) => self.start_cloud(&app),
+                            Some((_, Offer::Hidden(dir))) => self.unhide_folder(&dir, ui.ctx()),
                             None => {}
                         }
                     }

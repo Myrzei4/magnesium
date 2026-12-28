@@ -23,6 +23,7 @@ pub const RAW: &[&str] = &[
 ];
 
 const VIDEO: [&str; 10] = ["mp4", "mov", "m4v", "avi", "mts", "m2ts", "3gp", "mpg", "mpeg", "mkv"];
+pub static NO_CLOUD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static NO_VIDEO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -395,9 +396,57 @@ impl Folder {
     }
 }
 
-pub fn scan(dir: &Path, deep: bool, found: &mut dyn FnMut(Folder) -> bool) -> bool {
-    let Some((folder, dirs)) = read_folder(dir) else { return true };
-    (folder.photos.is_empty() || found(folder)) && (!deep || dirs.iter().all(|d| scan(d, deep, found)))
+#[derive(Clone, Default, PartialEq)]
+pub struct Reach {
+    pub whole: bool,
+    pub hidden: Vec<PathBuf>,
+}
+
+const SYSTEM: [&str; 13] = ["windows", "windows.old", "program files", "program files (x86)", "recovery", "perflogs", "msocache", "config.msi", "esd", "inetpub", "onedrivetemp", "msi", "amd"];
+const NOISE: [&str; 7] = ["appdata", "programdata", "node_modules", "site-packages", "steamapps", "system volume information", "__pycache__"];
+const PERSONAL: [&str; 5] = ["desktop", "downloads", "documents", "pictures", "videos"];
+const TINY: u64 = 10_000;
+
+pub fn profile() -> PathBuf {
+    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default()
+}
+
+impl Reach {
+    fn skips(&self, dir: &Path) -> bool {
+        let name = file_name(dir).to_lowercase();
+        let top = dir.parent().is_some_and(|p| p.parent().is_none());
+        self.hidden.iter().any(|h| h == dir) || self.whole && (NOISE.contains(&&name[..]) || top && SYSTEM.contains(&&name[..]))
+    }
+
+    // ponytail: три и больше DLL рядом считаются папкой программы, фото из неё видны только через «Выбрать другую папку».
+    fn program(&self, dir: &Path) -> bool {
+        let (mut libraries, own) = (0, dir.parent().is_none() || PERSONAL.contains(&&file_name(dir).to_lowercase()[..]));
+        self.whole && fs::read_dir(dir).is_ok_and(|all| all.flatten().any(|e| {
+            let name = e.file_name();
+            libraries += Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")) as usize;
+            libraries >= 3 && !own || name == ".git"
+        }))
+    }
+
+    pub fn covers(&self, dir: &Path) -> bool {
+        !dir.ancestors().any(|d| self.skips(d) || self.program(d))
+    }
+}
+
+pub fn scan(dir: &Path, deep: bool, reach: &Reach, seen: &[PathBuf], found: &mut dyn FnMut(Folder) -> bool) -> bool {
+    if reach.skips(dir) || seen.iter().any(|s| s == dir) || reach.program(dir) {
+        return true;
+    }
+    let Some((folder, dirs)) = read_folder(dir, reach.whole) else { return true };
+    (folder.photos.is_empty() || found(folder)) && (!deep || dirs.iter().all(|d| scan(d, deep, reach, seen, found)))
+}
+
+pub fn drives() -> Vec<PathBuf> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    const FIXED: u32 = 3;
+    let mask = unsafe { GetLogicalDrives() };
+    let all = (0..26).filter(|n| mask >> n & 1 == 1).map(|n| format!("{}:\\", (b'A' + n) as char));
+    all.filter(|d| unsafe { GetDriveTypeW(&HSTRING::from(&d[..])) } == FIXED).map(PathBuf::from).collect()
 }
 
 pub fn is_video(path: &Path) -> bool {
@@ -416,7 +465,7 @@ pub fn hidden(path: &Path) -> bool {
     path.iter().any(|n| n.to_string_lossy().starts_with(['.', '$']))
 }
 
-pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
+pub fn read_folder(dir: &Path, whole: bool) -> Option<(Folder, Vec<PathBuf>)> {
     use std::os::windows::fs::MetadataExt;
     let entries = fs::read_dir(dir).ok()?;
     let (mut dirs, mut files) = (vec![], vec![]);
@@ -428,10 +477,23 @@ pub fn read_folder(dir: &Path) -> Option<(Folder, Vec<PathBuf>)> {
         if hidden(Path::new(&name)) {
             continue;
         }
+        if whole {
+            const UNSEEN: u32 = 2;
+            let Ok(about) = entry.metadata() else { continue };
+            let picture = ["ico", "tga", "svg", "svgz"].iter().any(|x| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(x)));
+            if about.file_attributes() & UNSEEN != 0 || kind.is_file() && (picture || about.file_size() < TINY) {
+                continue;
+            }
+        }
         if kind.is_dir() {
             dirs.push(path);
         } else if is_shown(&path) {
-            let stamp = entry.metadata().ok().filter(|m| !crate::files::cloud_only(m)).map(|m| (m.last_write_time(), m.file_size()));
+            let about = entry.metadata().ok();
+            let cloud = about.as_ref().is_some_and(crate::files::cloud_only);
+            if cloud && NO_CLOUD.load(std::sync::atomic::Ordering::Relaxed) {
+                continue;
+            }
+            let stamp = about.filter(|_| !cloud).map(|m| (m.last_write_time(), m.file_size()));
             stamps.insert(path.clone(), stamp.unwrap_or_default());
             files.push(path);
         }
@@ -794,7 +856,7 @@ mod tests {
         fs::write(dir.join("2.jpg"), "").unwrap();
         let old = "\u{feff}[Folder]\r\nname=x\r\n[.album:0a]\r\nname=Дом\r\ntoken=0a\r\ndate=1\r\n[1.jpg]\r\nfaces=rect64(1),2\r\nstar=yes\r\nalbums=0a\r\ncaption=Море\r\n[2.jpg]\r\ncrop=1\r\n";
         fs::write(dir.join(".picasa.ini"), old).unwrap();
-        let read = || { let f = read_folder(&dir).unwrap().0; (f.photos[0].starred, f.photos[0].albums.clone(), f.photos[1].starred, f.albums) };
+        let read = || { let f = read_folder(&dir, false).unwrap().0; (f.photos[0].starred, f.photos[0].albums.clone(), f.photos[1].starred, f.albums) };
         let first = (true, vec!["0a".to_owned()], false, vec![("0a".to_owned(), "Дом".to_owned())]);
         assert_eq!(read(), first);
         assert_eq!(fs::read_to_string(dir.join(INI)).unwrap(), "[.album:0a]\r\nname=Дом\r\ntoken=0a\r\n[1.jpg]\r\nstar=yes\r\nalbums=0a\r\ncaption=Море\r\n");
@@ -922,7 +984,7 @@ mod tests {
         }
         let read = || {
             let mut all = vec![];
-            scan(&dir, true, &mut |f| {
+            scan(&dir, true, &Reach::default(), &[], &mut |f| {
                 all.push(f);
                 true
             });
@@ -943,6 +1005,30 @@ mod tests {
         fs::write(dir.join(INI), b"[\xd4.jpg]\r\n").unwrap();
         assert!(set_star(&dir.join("f2.jpg"), true).is_err());
         assert_eq!(fs::read(dir.join(INI)).unwrap(), b"[\xd4.jpg]\r\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn whole_computer_skips_programs() {
+        let dir = std::env::temp_dir().join(format!("viewer-whole-{}", std::process::id()));
+        for (name, size) in [("фото/1.jpg", 20_000), ("фото/icon.jpg", 500), ("фото/2.svg", 20_000), ("игра/a.dll", 1), ("игра/b.dll", 1), ("игра/c.dll", 1), ("игра/data/3.jpg", 20_000), ("код/.git/x", 1), ("код/4.jpg", 20_000), ("node_modules/5.jpg", 20_000), ("спрятано/внутри/6.jpg", 20_000), ("архив/7.mp4", 20_000)] {
+            let path = dir.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, vec![0; size]).unwrap();
+        }
+        let look = |reach: &Reach, seen: &[PathBuf]| {
+            let mut names = vec![];
+            scan(&dir, true, reach, seen, &mut |f| { names.extend(f.photos.iter().map(|p| file_name(&p.path))); true });
+            names.sort();
+            names.join(" ")
+        };
+        assert_eq!(look(&Reach::default(), &[]).split(' ').count(), 8);
+        let reach = Reach { whole: true, hidden: vec![dir.join("спрятано")] };
+        assert_eq!(look(&reach, &[]), "1.jpg 7.mp4");
+        assert_eq!(look(&reach, &[dir.join("архив")]), "1.jpg");
+        assert!(!reach.covers(&dir.join("код")) && !reach.covers(&dir.join("спрятано/внутри")));
+        assert!(Reach::default().covers(&dir.join("код")) && !drives().is_empty());
+        assert!(reach.skips(Path::new("C:\\Windows")) && !reach.skips(Path::new("D:\\Фото\\Windows")));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

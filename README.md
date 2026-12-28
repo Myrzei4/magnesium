@@ -12,12 +12,13 @@ Named after the magnesium flash that photographers once used to light their shot
 
 ## What it does
 
-- **Shows** your folders as they are, or the whole archive by month. Photos stay where they are.
+- **Shows** photos and videos from the whole computer or from one folder, as folders or by month. Files stay where they are.
 - **Finds** photos by plain words: "July 2019", "Canon", "over 5 MB", a folder, a tag or a caption. Optionally by the text in the picture, too.
+- **Selects** a whole folder, day or month at once, and hides folders you do not need.
 - **Organizes** with stars, tags, captions and albums, corrects wrong capture dates, and finds identical and similar photos.
 - **Edits:** crop, horizon, light and color, red eyes, faded prints, drawing on photos, background removal, splitting scans.
 - **Protects:** backups with every file verified, a check for damaged photos, and repair for some broken JPEGs.
-- **Plays** videos right in the window, and steps through them frame by frame.
+- **Plays** videos right in the window: frame by frame with a strip of nearby frames, at any speed from 0.25× to 2×, in a loop. Saves a frame as a photo and trims MP4, MOV, M4V and 3GP without quality loss.
 - **Imports** new photos from a phone or memory card into folders by date.
 
 The interface is available in English, Russian, Ukrainian, Belarusian and Polish.
@@ -40,6 +41,8 @@ The interface is available in English, Russian, Ukrainian, Belarusian and Polish
 - HEIC, AVIF, JPEG XL and RAW need free extensions from Microsoft Store. If one is missing, the program shows a button for it.
 - `ai` files must be saved with PDF compatibility, `psd` and `psb` files with maximum compatibility. Lab and multichannel images are not supported.
 - Vector and design files, icons, GIFs and RAW photos are never replaced: edits are saved as a separate copy.
+- A trimmed video starts at a key frame, so the start may move a little earlier than the frame you chose.
+- Files that are only in the cloud open when the cloud app is running, and can be hidden in the settings.
 - Whether a video plays depends on the codecs in Windows.
 
 ## Getting started

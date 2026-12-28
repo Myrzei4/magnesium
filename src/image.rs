@@ -306,6 +306,13 @@ fn write(photo: &ColorImage, jpeg: bool, source: &Path, send: bool) -> Result<Ve
         frame.SetPixelFormat(&mut pixel)?;
         if jpeg {
             let _ = copy_details(wic, source, &frame, !send);
+            if let (Some(date), Ok(writer)) = (film(source).and_then(|f| f.date), frame.GetMetadataQueryWriter()) {
+                let text = std::ffi::CString::new(date).unwrap_or_default();
+                let mut value = std::mem::ManuallyDrop::new(PROPVARIANT::default());
+                let inner = &mut *value.Anonymous.Anonymous;
+                (inner.vt, inner.Anonymous.pszVal) = (windows::Win32::System::Variant::VT_LPSTR, windows::core::PSTR(text.as_ptr() as *mut u8));
+                let _ = writer.SetMetadataByName(w!("/app1/ifd/exif/{ushort=36867}"), &*value);
+            }
         }
         for rows in photo.pixels.chunks(w * 256) {
             let bytes: Vec<u8> = if jpeg {

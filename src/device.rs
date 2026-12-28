@@ -187,7 +187,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("viewer-eject-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let alone = || OpenOptions::new().read(true).share_mode(0).custom_flags(0x0200_0000).open(&dir).is_ok();
-        let watch = crate::watch::Watch::new(&dir, true, &Context::default()).unwrap();
+        let watch = crate::watch::Watch::new(&dir, true, &Default::default(), &Context::default()).unwrap();
         let note = HELD.lock().unwrap().iter().map(|h| h.note).max().expect("Windows не взяла папку под наблюдение");
         assert!(!alone());
         let ask = DEV_BROADCAST_HANDLE { dbch_size: size_of::<DEV_BROADCAST_HANDLE>() as u32, dbch_devicetype: DBT_DEVTYP_HANDLE.0, dbch_hdevnotify: HDEVNOTIFY(note as _), ..Default::default() };

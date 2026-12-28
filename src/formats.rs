@@ -59,6 +59,7 @@ pub fn keeps_original(path: &Path) -> bool {
 
 pub fn why(path: &Path) -> &'static str {
     match () {
+        _ if files::in_cloud(path) => tr("Файл в облаке и не скачался. Нужны запущенная программа облака и интернет"),
         _ if is(path, &["ai"]) => tr("В этом файле Illustrator нет картинки для просмотра. Сохраните его с совместимостью с PDF"),
         _ if is(path, &["psd", "psb"]) => tr("В этом файле Photoshop нет готовой картинки. Сохраните его с максимальной совместимостью"),
         _ => tr("Не удалось открыть файл"),

@@ -267,6 +267,13 @@ pub fn in_cloud(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| cloud_only(&m))
 }
 
+pub fn cloud_app(path: &Path) -> Option<PathBuf> {
+    let ours = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"].iter().filter_map(std::env::var_os).any(|d| !d.is_empty() && path.starts_with(d));
+    let places = [("ProgramFiles", "Microsoft OneDrive"), ("LOCALAPPDATA", "Microsoft\\OneDrive"), ("ProgramFiles(x86)", "Microsoft OneDrive")];
+    let all = places.iter().filter_map(|(base, dir)| Some(PathBuf::from(std::env::var_os(base)?).join(dir).join("OneDrive.exe")));
+    all.filter(|_| ours).find(|exe| exe.is_file())
+}
+
 pub fn cloud_only(file: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const IN_CLOUD: u32 = 0x40_1000;
